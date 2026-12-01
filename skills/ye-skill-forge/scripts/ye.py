@@ -105,10 +105,12 @@ def command_create(args):
         data["display_name"] = args.skill_name
         template = args.template or data.get("template") or "standard"
         data["template"] = template
-        if args.author is not None:
-            data["author"] = args.author
-        elif not str(data.get("author") or "").strip():
-            data["author"] = "Unspecified"
+        explicit_author = str(args.author).strip() if args.author is not None else ""
+        if explicit_author:
+            data["author"] = explicit_author
+            data["owner"] = explicit_author
+        else:
+            data["author"] = str(data.get("author") or "").strip() or str(data.get("owner") or "").strip() or "Unspecified"
         for key, value, brief_alias in (
             ("job", args.job, "recurring_job"),
             ("input_description", args.input_description, "inputs"),
@@ -127,8 +129,11 @@ def command_create(args):
             ("target_user", args.target_user, None),
             ("trigger_examples", args.trigger, "triggers"),
             ("near_neighbors", args.near_neighbor, None),
-            ("success_signals", args.success_signal, None),
         ):
+            if isinstance(value, str):
+                value = value.strip()
+            elif isinstance(value, list):
+                value = [item for item in value if str(item).strip()]
             if value:
                 data[key] = value
                 if brief_alias:
@@ -136,10 +141,14 @@ def command_create(args):
                         data.pop(brief_alias, None)
                     else:
                         data[brief_alias] = value
-        if args.quality_check:
-            cleaned_checks = _merge_unique_items(args.quality_check)
+        explicit_signals = _merge_unique_items(args.success_signal)
+        if explicit_signals:
+            data["success_signals"] = explicit_signals
+        cleaned_checks = _merge_unique_items(args.quality_check)
+        if cleaned_checks:
+            brief_quality = data.get("quality_standards")
             data["quality_standards"] = "\n".join(f"- {item}" for item in cleaned_checks)
-            base_signals = args.success_signal if args.success_signal else data.get("success_signals")
+            base_signals = explicit_signals if explicit_signals else (data.get("success_signals") or brief_quality)
             data["success_signals"] = _merge_unique_items(base_signals, cleaned_checks)
         if args.root_confirmed:
             data["root_confirmed"] = True

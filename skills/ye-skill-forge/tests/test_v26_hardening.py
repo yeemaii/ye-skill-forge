@@ -1,5 +1,6 @@
 """Regression tests for v2.6.0 security, CLI, evolution, parser, and doc-integrity fixes."""
 
+import concurrent.futures
 import json
 from pathlib import Path
 import re
@@ -28,7 +29,7 @@ from core.lifecycle import (
 )
 from core.package import create_package_scaffold, handoff_check, validate_package
 from core.review import review_skill
-from core.skill_utils import LARGE_ENTRYPOINT_TOKEN_LIMIT, estimate_tokens, load_skill, validate_skill
+from core.skill_utils import LARGE_ENTRYPOINT_TOKEN_LIMIT, estimate_tokens, is_within, load_skill, validate_skill
 from scripts.create import create_package
 from scripts.evaluate import evaluate_skill
 from scripts.materialize_example import materialize_example
@@ -993,6 +994,207 @@ class V26HardeningTests(unittest.TestCase):
             self.assertEqual(legacy_drift["events"], 2)
             self.assertEqual(legacy_drift["truncated_events"], 1)
             self.assertEqual(legacy_drift["archived_failures"], {"wrong_trigger": 1})
+
+    def test_telemetry_edge_cases_newline_reset_locking_and_path_safety(self):
+        with tempfile.TemporaryDirectory() as temp:
+            temp = Path(temp)
+
+            # 1. Appending to a jsonl file lacking a trailing newline must not corrupt existing or new events
+            no_nl = temp / "no-newline"
+            create_package(base_brief(), no_nl)
+            (no_nl / ".ye").mkdir()
+            (no_nl / ".ye/telemetry_events.jsonl").write_text(
+                json.dumps({"event": "script_run", "outcome": "accepted", "failure_type": "none", "command": "first"}),
+                encoding="utf-8",
+            )
+            telemetry_event(no_nl, "script_run", "accepted", command="second", max_events=5)
+            d_nl = drift_report(no_nl, max_events=5)
+            self.assertEqual(d_nl["events"], 2)
+            self.assertEqual(d_nl["status"], "healthy")
+
+            # 2. Truncating telemetry_events.jsonl to 0 bytes resets stale telemetry_meta.json
+            reset_skill = temp / "reset-meta"
+            create_package(base_brief(), reset_skill)
+            for idx in range(6):
+                telemetry_event(reset_skill, "skill_output", "rejected", "bad_output", command=f"r-{idx}", max_events=2)
+            self.assertTrue((reset_skill / ".ye/telemetry_meta.json").is_file())
+            (reset_skill / ".ye/telemetry_events.jsonl").write_text("", encoding="utf-8")
+            cleared_drift = drift_report(reset_skill, max_events=2)
+            self.assertEqual(cleared_drift["status"], "no-data")
+            self.assertEqual(cleared_drift["events"], 0)
+            self.assertEqual(cleared_drift["truncated_events"], 0)
+            self.assertEqual(cleared_drift["total_recorded_events"], 0)
+            self.assertEqual(cleared_drift["archived_failures"], {})
+            fresh_rec = telemetry_event(reset_skill, "script_run", "accepted", command="fresh", max_events=2)
+            self.assertEqual(fresh_rec["retained_events"], 1)
+            self.assertEqual(fresh_rec["truncated_events"], 0)
+            self.assertFalse((reset_skill / ".ye/telemetry_meta.json").exists())
+
+            # 3. Corrupted non-UTF-8 telemetry_meta.json is tolerated cleanly
+            bad_meta = temp / "bad-meta"
+            create_package(base_brief(), bad_meta)
+            (bad_meta / ".ye").mkdir()
+            (bad_meta / ".ye/telemetry_meta.json").write_bytes(b"\xff\xfe\x00bad")
+            (bad_meta / ".ye/telemetry_events.jsonl").write_text(
+                json.dumps({"event": "script_run", "failure_type": "none"}) + "\n", encoding="utf-8"
+            )
+            self.assertTrue(drift_report(bad_meta, max_events=5)["ok"])
+            self.assertTrue(telemetry_event(bad_meta, "script_run", "accepted", max_events=5)["ok"])
+
+            # 4. Invalid path types (.ye as file; telemetry_events.jsonl as dir) raise ValueError
+            file_ye = temp / "file-ye"
+            file_ye.mkdir()
+            (file_ye / ".ye").write_text("not-a-dir", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "目录"):
+                telemetry_event(file_ye, "script_run", "accepted")
+
+            dir_events = temp / "dir-events"
+            (dir_events / ".ye/telemetry_events.jsonl").mkdir(parents=True)
+            with self.assertRaisesRegex(ValueError, "普通文件"):
+                telemetry_event(dir_events, "script_run", "accepted")
+
+            # 5. Concurrent multi-thread writes + concurrent drift_report lose zero events
+            mt_skill = temp / "mt-telemetry"
+            create_package(base_brief(), mt_skill)
+
+            def _mt_worker(idx):
+                res = telemetry_event(mt_skill, "script_run", "accepted", command=f"mt-{idx}", max_events=5)
+                if idx % 6 == 0:
+                    drift_report(mt_skill, max_events=5)
+                return res
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+                mt_results = list(pool.map(_mt_worker, range(24)))
+            self.assertTrue(all(item["ok"] for item in mt_results))
+            mt_drift = drift_report(mt_skill, max_events=5)
+            self.assertEqual(mt_drift["total_recorded_events"], 24)
+            self.assertEqual(mt_drift["retained_events"], 5)
+            self.assertEqual(mt_drift["truncated_events"], 19)
+            self.assertFalse((mt_skill / ".ye/.telemetry.lock").exists())
+
+            # 6. Concurrent multi-process CLI writes lose zero events
+            mp_skill = temp / "mp-telemetry"
+            create_package(base_brief(), mp_skill)
+            procs = [
+                subprocess.Popen(
+                    [sys.executable, str(ROOT / "scripts/ye.py"), "telemetry", str(mp_skill), "record", "--command", f"mp-{idx}", "--max-events", "3"],
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
+                )
+                for idx in range(6)
+            ]
+            for proc in procs:
+                stdout, stderr = proc.communicate(timeout=30)
+                self.assertEqual(proc.returncode, 0, stderr or stdout)
+            mp_drift = drift_report(mp_skill, max_events=3)
+            self.assertEqual(mp_drift["total_recorded_events"], 6)
+            self.assertEqual(mp_drift["retained_events"], 3)
+            self.assertEqual(mp_drift["truncated_events"], 3)
+
+            # 7. Windows extended-length prefix normalization in is_within and junction escape rejection
+            if sys.platform == "win32":
+                self.assertTrue(is_within(Path("\\\\?\\" + str((temp / "sub").resolve())), temp.resolve()))
+                junc_skill = temp / "junc-skill"
+                junc_skill.mkdir()
+                outside = temp / "outside-target"
+                outside.mkdir()
+                mk = subprocess.run(["cmd", "/c", "mklink", "/J", str(junc_skill / ".ye"), str(outside)], capture_output=True, text=True)
+                if mk.returncode == 0:
+                    with self.assertRaisesRegex(ValueError, "边界"):
+                        telemetry_event(junc_skill, "script_run", "accepted")
+
+    def test_cli_owner_author_consistency_quality_standards_merge_and_blank_flags(self):
+        with tempfile.TemporaryDirectory() as temp:
+            temp = Path(temp)
+
+            # 1. Brief with quality_standards (no success_signals) + --quality-check preserves both
+            b_qs = temp / "brief-qs.json"
+            write_json(b_qs, {"job": "整理会议纪要", "quality_standards": "- 必须带来源\n- 缺失标未知"})
+            out_qs = temp / "out-qs"
+            proc_qs = subprocess.run(
+                [sys.executable, str(ROOT / "scripts/ye.py"), "create", "QS", "--slug", "qs-skill", "--brief-file", str(b_qs), "--quality-check", "输出为表格", "--output-dir", str(out_qs)],
+                capture_output=True, text=True, encoding="utf-8",
+            )
+            self.assertEqual(proc_qs.returncode, 0, proc_qs.stderr or proc_qs.stdout)
+            qs_manifest = json.loads((out_qs / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(qs_manifest["design"]["success_signals"], ["必须带来源", "缺失标未知", "输出为表格"])
+
+            # 2. Brief with owner only propagates consistently to both manifest.owner and frontmatter.author
+            b_owner = temp / "brief-owner.json"
+            write_json(b_owner, {"job": "整理会议纪要", "owner": "BriefOwner"})
+            out_owner = temp / "out-owner"
+            proc_owner = subprocess.run(
+                [sys.executable, str(ROOT / "scripts/ye.py"), "create", "OwnerOnly", "--slug", "owner-only", "--brief-file", str(b_owner), "--output-dir", str(out_owner)],
+                capture_output=True, text=True, encoding="utf-8",
+            )
+            self.assertEqual(proc_owner.returncode, 0, proc_owner.stderr or proc_owner.stdout)
+            self.assertEqual(json.loads((out_owner / "manifest.json").read_text(encoding="utf-8"))["owner"], "BriefOwner")
+            self.assertEqual(load_skill(out_owner)[2]["metadata"]["author"], "BriefOwner")
+
+            # 3. Explicit --author overrides both brief author and brief owner; blank --author preserves brief
+            b_both = temp / "brief-both.json"
+            write_json(b_both, {"job": "整理会议纪要", "owner": "BriefOwner", "author": "BriefAuthor", "success_signals": ["信号A"], "quality_standards": "- 已有检查"})
+            out_cli_author = temp / "out-cli-author"
+            proc_cli_author = subprocess.run(
+                [sys.executable, str(ROOT / "scripts/ye.py"), "create", "CliAuthor", "--slug", "cli-author", "--brief-file", str(b_both), "--author", "CliOwner", "--output-dir", str(out_cli_author)],
+                capture_output=True, text=True, encoding="utf-8",
+            )
+            self.assertEqual(proc_cli_author.returncode, 0, proc_cli_author.stderr or proc_cli_author.stdout)
+            self.assertEqual(json.loads((out_cli_author / "manifest.json").read_text(encoding="utf-8"))["owner"], "CliOwner")
+            self.assertEqual(load_skill(out_cli_author)[2]["metadata"]["author"], "CliOwner")
+
+            # 4. Whitespace-only --author / --job / --quality-check / --success-signal do not clobber brief fields
+            out_blanks = temp / "out-blanks"
+            proc_blanks = subprocess.run(
+                [
+                    sys.executable, str(ROOT / "scripts/ye.py"), "create", "Blanks", "--slug", "blanks-skill",
+                    "--brief-file", str(b_both), "--author", "   ", "--job", "   ",
+                    "--quality-check", "   ", "--success-signal", "   ", "--output-dir", str(out_blanks),
+                ],
+                capture_output=True, text=True, encoding="utf-8",
+            )
+            self.assertEqual(proc_blanks.returncode, 0, proc_blanks.stderr or proc_blanks.stdout)
+            blanks_manifest = json.loads((out_blanks / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(blanks_manifest["owner"], "BriefOwner")
+            self.assertEqual(load_skill(out_blanks)[2]["metadata"]["author"], "BriefAuthor")
+            self.assertEqual(blanks_manifest["design"]["success_signals"], ["信号A"])
+            self.assertIn("已有检查", (out_blanks / "SKILL.md").read_text(encoding="utf-8"))
+
+            # 5. Direct scripts/create.py deduplicates bullet-prefixed signals and interactive mode defaults author to Unspecified
+            out_dedup = temp / "out-dedup"
+            proc_dedup = subprocess.run(
+                [sys.executable, str(ROOT / "scripts/create.py"), "Dedup", "--slug", "dedup", "--job", "整理纪要", "--success-signal", "- 事实有引用", "--quality-check", "事实有引用", "--output", str(out_dedup)],
+                capture_output=True, text=True, encoding="utf-8",
+            )
+            self.assertEqual(proc_dedup.returncode, 0, proc_dedup.stderr)
+            self.assertEqual(json.loads((out_dedup / "manifest.json").read_text(encoding="utf-8"))["design"]["success_signals"], ["事实有引用"])
+
+            out_interactive = temp / "out-interactive"
+            stdin_payload = "\n".join([
+                "每周整理会议纪要", "team", "原始记录", "Markdown", "读输入", "", "不发邮件", "", "- 事实有引用", "",
+                "", "", "", "", "", "", "事实有引用", "",
+            ]) + "\n"
+            proc_int = subprocess.run(
+                [sys.executable, str(ROOT / "scripts/create.py"), "Interactive", "--slug", "interactive-skill", "--output", str(out_interactive)],
+                input=stdin_payload, capture_output=True, text=True, encoding="utf-8",
+            )
+            self.assertEqual(proc_int.returncode, 0, proc_int.stderr)
+            int_manifest = json.loads((out_interactive / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(int_manifest["owner"], "Unspecified")
+            self.assertEqual(load_skill(out_interactive)[2]["metadata"]["author"], "Unspecified")
+            self.assertEqual(int_manifest["design"]["success_signals"], ["事实有引用"])
+
+            # 6. Exact 4000 vs 4001 token threshold boundary for large-entrypoint
+            boundary = temp / "token-boundary"
+            boundary.mkdir()
+            header = "---\nname: tok-test\ndescription: Test exact 4000 token threshold boundary cleanly.\n---\n# Test\n"
+            exact_4000 = header + ("a" * (LARGE_ENTRYPOINT_TOKEN_LIMIT * 4 - len(header)))
+            over_4001 = exact_4000 + "aaaa"
+            self.assertEqual(estimate_tokens(exact_4000), LARGE_ENTRYPOINT_TOKEN_LIMIT)
+            self.assertEqual(estimate_tokens(over_4001), LARGE_ENTRYPOINT_TOKEN_LIMIT + 1)
+            (boundary / "SKILL.md").write_text(exact_4000, encoding="utf-8")
+            self.assertFalse(any(f["code"] == "large-entrypoint" for f in validate_skill(boundary)))
+            (boundary / "SKILL.md").write_text(over_4001, encoding="utf-8")
+            self.assertTrue(any(f["code"] == "large-entrypoint" for f in validate_skill(boundary)))
 
 
 if __name__ == "__main__":

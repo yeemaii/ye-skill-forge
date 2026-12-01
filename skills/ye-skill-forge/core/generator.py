@@ -112,7 +112,7 @@ def generate_frontmatter(skill_data):
     description = " ".join(str(skill_data.get("description", "")).split())
     if not description:
         raise ValueError("A non-empty skill description is required")
-    author = str(skill_data.get("author") or "Unspecified").strip() or "Unspecified"
+    author = str(skill_data.get("author") or "").strip() or str(skill_data.get("owner") or "").strip() or "Unspecified"
     return (
         "---\n"
         f"name: {name}\n"

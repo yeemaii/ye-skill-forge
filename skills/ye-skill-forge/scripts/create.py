@@ -48,6 +48,15 @@ def read_lines(prompt, required=False):
     return values
 
 
+def _clean_unique(items):
+    result = []
+    for item in items:
+        cleaned = re.sub(r"^\s*[-*]\s+", "", str(item).strip()).strip()
+        if cleaned and cleaned not in result:
+            result.append(cleaned)
+    return result
+
+
 def collect_interactive_brief(display_name, slug):
     print("请描述这个 skill 要负责的重复任务。")
     job = input("> ").strip()
@@ -63,7 +72,7 @@ def collect_interactive_brief(display_name, slug):
     output_format = input("所需输出（默认：简洁 Markdown）：").strip()
     workflow_steps = read_lines("工作流步骤，每行一个；空行结束：")
     exclusions = read_lines("应保持在范围外的近邻请求，每行一个：")
-    quality_standards = read_lines("可观察的质量检查，每行一个：")
+    quality_standards = _clean_unique(read_lines("可观察的质量检查，每行一个："))
     data = {
         "name": slug,
         "display_name": display_name,
@@ -84,7 +93,7 @@ def collect_interactive_brief(display_name, slug):
     triggers = read_lines("用户自然表达示例（每行一个；空行结束）：")
     near_neighbors = read_lines("最像但不应触发的请求（每行一个；空行结束）：")
     success_signals = read_lines("可观察成功信号（每行一个；空行结束）：")
-    combined_signals = list(dict.fromkeys([*success_signals, *quality_standards]))
+    combined_signals = _clean_unique([*success_signals, *quality_standards])
     data.update({"root_problem": root_problem, "root_confirmed": bool(root_problem), "user_result": user_result, "reusable_method": reusable_method, "target_user": target_user, "trigger_examples": triggers, "near_neighbors": near_neighbors, "success_signals": combined_signals})
     if template == "advanced":
         data["architecture"] = input("哪些独立组件足以说明需要 advanced 模板？").strip()
@@ -96,6 +105,7 @@ def collect_interactive_brief(display_name, slug):
 
 
 def collect_argument_brief(args, slug):
+    cleaned_checks = _clean_unique(args.quality_check)
     data = {
         "name": slug,
         "display_name": args.skill_name,
@@ -105,7 +115,7 @@ def collect_argument_brief(args, slug):
         "output_format": args.output_format or "",
         "workflow_steps": args.workflow_step or [],
         "exclusions": args.exclude or [],
-        "quality_standards": "\n".join(f"- {item}" for item in args.quality_check) if args.quality_check else "",
+        "quality_standards": "\n".join(f"- {item}" for item in cleaned_checks) if cleaned_checks else "",
         "root_problem": args.root_problem or "",
         "user_result": args.user_result or "",
         "reusable_method": args.reusable_method or "",
@@ -116,7 +126,7 @@ def collect_argument_brief(args, slug):
         "target_user": args.target_user or "",
         "trigger_examples": args.trigger,
         "near_neighbors": args.near_neighbor,
-        "success_signals": list(dict.fromkeys([*args.success_signal, *args.quality_check])),
+        "success_signals": _clean_unique([*args.success_signal, *cleaned_checks]),
         "author": args.author,
         "architecture": args.architecture or "",
         "agents": args.agents or "",

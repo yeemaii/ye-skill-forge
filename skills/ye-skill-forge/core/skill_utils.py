@@ -223,10 +223,20 @@ def validate_skill(skill_path):
     return findings
 
 
+def _normalize_resolved_path(path):
+    """Strip Windows extended-length prefix for consistent lexical subpath checks."""
+    text = str(Path(path).resolve())
+    if text.startswith("\\\\?\\UNC\\"):
+        return Path("\\\\" + text[8:])
+    if text.startswith("\\\\?\\"):
+        return Path(text[4:])
+    return Path(text)
+
+
 def is_within(path, parent):
     """Return whether a resolved path is equal to or below another path."""
     try:
-        Path(path).resolve().relative_to(Path(parent).resolve())
+        _normalize_resolved_path(path).relative_to(_normalize_resolved_path(parent))
         return True
     except ValueError:
         return False
