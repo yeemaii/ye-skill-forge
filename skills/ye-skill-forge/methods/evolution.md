@@ -1,40 +1,36 @@
-# 证据驱动进化
+# 受控账本进化与回滚
 
-反馈先成为 evidence packet，再决定是否改变源文件。packet 应说明反馈来源边界、观察、保留行为、最近的已有资产、资产动作（`create`、`merge` 或 `discard`）、部署状态和回滚条件。
+> 加载条件：高风险改动、跨案例自进化（修改 Ye 自身），或需要版本化提案、源摘要绑定回放与可验证回滚账本时读取。常规局部精修直接按 [refinement-and-maintenance.md](refinement-and-maintenance.md) 执行。
 
-## 进化谁
+## 1. 进化对象与提案边界
 
-目标可以是生成的 Skill、多 Skill 包，也可以是 Ye 本身。修补目标 Skill 只影响该目标；修补 Ye 的方法、模板和实现才会影响以后生成的 Skill，不自动更新历史产物。只有跨案例共通的机制缺口才上升为 Ye 通用规则。用户授权维护 Ye 本身时直接在明确的源仓库中修复；安装副本和其他 Skill 的传播不包含在本地授权中。
+- **两种目标**：修复某个业务 Skill 只改该目标；只有跨案例暴露通用机制缺口且获用户明确授权时，才修改 Ye 源仓库自身（不自动同步安装副本或历史产物）。
+- **状态分离**：`proposal`（提案）、`provisional`（局部待验证已应用）、`accepted`（具备与风险匹配行为证据）、`quarantined`（已隔离/回滚）和 `rejected` 严格区分。`improve` 与 `evolve record` 只生成提案，不改源文件；用户明确要求修复时须完成授权落盘与回归，不能停在建议报告。
+- **结构化反馈**：记录实际请求与上下文、实际输出与期望、应保留的有效行为、问题类型（路由/工作流/输出契约/边界/上下文/运行时）及证据限制。关键词解析只做初筛，不能替代阅读目标 Skill 与失败案例。
 
-## 作者执行的闭环
+## 2. 受控进化闭环
 
-常规局部修改、规则清理或重构直接按 [root-analysis.md](root-analysis.md) 原位精修并校验，无需启用下方 `evolve` 账本或串联读取多个方法文件。需要留存版本化提案、跨版本回放或受控回滚时执行以下闭环：
+1. **记录提案（`evolve record`）**：生成绑定 `source_sha256` 的 `proposal` packet，包含 `observations`、`preserved_behaviors`、`nearest_assets`（仅文件名初筛，需人工核查语义）与资产动作（`create / merge / discard`）。
+2. **第一性原理定位根因**：按 [refinement-and-maintenance.md](refinement-and-maintenance.md) 锁定最小变更面；已有同职责规则优先原位合并或删除冗余文件，不为单次报错叠加警告补丁。
+3. **预览显式变更集（`evolve apply`）**：在临时目录校验候选结构、路由契约、Python 语法、身份不变性及静态信任门禁，返回 `candidate_sha256`。
+4. **版本绑定回放并应用（`--evidence-file ... --apply`）**：在相同源与候选上完成回放后写入；写入前保存旧内容快照，中途失败自动恢复。
+5. **按需回滚（`evolve rollback`）**：校验文件当前摘要确认无后续手工改动，精确恢复应用前内容（包括恢复被删除的文件）。
 
-1. 捕获实际输入、期望和实际输出，分开观察与根因假设；需要整理结构化提案字段时再读 [improvement-guide.md](improvement-guide.md)。
-2. 按 [root-analysis.md](root-analysis.md) 追问第一性原理根因（信息流顺序、指令冲突/稀释、判断锚点或工具边界），优先调整机制或删减合并，不叠加防御性警告和免责套话。
-3. 阅读最近已有资产。`nearest_assets` 仅按路径与关键词初筛，不提供语义正确性保证。
-4. 选择 create/merge/discard。已有同职责规则优先合并或原位重写；正确规则被忽略时修复路由或资源读取，而非增加重复命令。
-5. 已授权的改进落到文件，保留有效行为；回放原失败例、近邻负例和已有成功例。
-6. 保存证据和回滚点。provisional 是局部待验证，accepted 需与风险匹配的行为证据，quarantined 是隔离或回滚，rejected 是不采用。
+## 3. 显式变更集与回放格式
 
-`improve` 只生成建议；`evolve record` 保存记录。修改请求不能停在建议报告。作者可以直接保守修改，也可使用下面的受控 CLI。
-
-## 显式变更集
-
-先记录提案，再准备 `changes.json`；它只支持目标包内的源文本文件，不能删除文件、改运行状态、改变 Skill 身份或执行补丁代码：
+`changes.json` 仅允许目标包内的源文本文件（`.md .json .jsonl .yaml .yml .txt .py .sh .ps1 .toml .cfg .ini` 及 `VERSION`），支持写入与删除（`action: "delete"`），禁止编辑运行状态、更改 Skill `name` 或执行补丁代码：
 
 ```json
 {
   "source_sha256": "记录提案时的源树摘要",
-  "changes": [{"path": "SKILL.md", "content": "完整的新文件文本"}]
+  "changes": [
+    {"path": "SKILL.md", "content": "完整的新文件文本"},
+    {"path": "references/obsolete.md", "action": "delete"}
+  ]
 }
 ```
 
-```powershell
-python scripts/ye.py evolve <target> apply --packet reports/evolution/<proposal>.json --change-file changes.json
-```
-
-默认只预览，在临时目录检查候选结构、Python 语法和信任门禁，返回 `candidate_sha256`。在相同源与候选上实际回放后，保存 `replay.json`：
+`replay.json` 须绑定 `source_sha256`、`candidate_sha256` 与合法 `judge_mode`（`human-review / model-replay / same-context-agent / client-smoke`），并覆盖 `observed-failure`、`near-neighbor`（有 `preserved_behaviors` 时另须 `preserved-success`）；每个案例须全部通过且无 `status`/`passed` 矛盾：
 
 ```json
 {
@@ -42,19 +38,19 @@ python scripts/ye.py evolve <target> apply --packet reports/evolution/<proposal>
   "candidate_sha256": "预览返回的候选摘要",
   "judge_mode": "human-review",
   "cases": [
-    {"kind": "observed-failure", "input": "真实失败请求", "expected": "预期行为", "observed": "候选的实际输出", "passed": true},
-    {"kind": "near-neighbor", "input": "近邻负例", "expected": "正确退出或路由", "observed": "实际输出", "passed": true}
+    {"kind": "observed-failure", "input": "真实失败请求", "expected": "预期行为", "observed": "候选实际输出", "status": "passed"},
+    {"kind": "near-neighbor", "input": "近邻负例", "expected": "正确退出或路由", "observed": "实际输出", "status": "passed"}
   ]
 }
 ```
 
-有 `preserved_behaviors` 时另需 `preserved-success` 用例。`judge_mode` 可为 human-review、model-replay、same-context-agent 或 client-smoke；脚本核验记录结构与版本绑定，不代替评审者判断输出正确性，也不把 same-context-agent 说成独立证据。
+### CLI 命令
 
-```powershell
-python scripts/ye.py evolve <target> apply --packet reports/evolution/<proposal>.json --change-file changes.json --evidence-file replay.json --apply
-python scripts/ye.py evolve <target> rollback --packet reports/evolution/<application>.json
+```text
+python <ENGINE_ROOT>/scripts/ye.py evolve <target> record --feedback "问题：... 好的：..."
+python <ENGINE_ROOT>/scripts/ye.py evolve <target> apply --packet reports/evolution/<proposal>.json --change-file changes.json
+python <ENGINE_ROOT>/scripts/ye.py evolve <target> apply --packet reports/evolution/<proposal>.json --change-file changes.json --evidence-file replay.json --apply
+python <ENGINE_ROOT>/scripts/ye.py evolve <target> rollback --packet reports/evolution/<application>.json
 ```
 
-应用 Ye 自身另需 `--allow-self-edit`，且此前已有用户授权。应用前保存旧文件；写入失败会尝试恢复，进程中断时可从 prepared 应用记录回滚。回滚先检查文件摘要，后续用户修改不会被覆盖。变更集和 replay 应放在目标的 reports/ 或包外，避免改变源摘要。
-
-应用成功默认仍为 provisional，没有自动传播、自动高风险部署或自动宣称收益。记录保存在目标 `reports/evolution/`，不进入分发包；原始私有数据按最小化原则处理。真实提升需要同案例基线比较和可核查的实际行为证据。
+`apply` 的 `--packet` 必须是 `record_type == "proposal"` 记录；修改 Ye 自身另须 `--allow-self-edit` 且此前已获用户授权。变更集与回放文件放在 `reports/` 或包外，避免改动源摘要。进化账本保存在 `reports/evolution/`，不进入分发包。

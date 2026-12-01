@@ -1,5 +1,15 @@
 # Ye Skill Forge 2.0 改造说明
 
+## 2.6.0 改进
+
+- **提示词架构熵减与 L1/L2/L3 渐进加载重构**：将主入口 `SKILL.md` 从 112 行 / 13.5 KB 精简为 56 行 / 6.8 KB（清晰自然中文标题，移除迎合静态正则的括号补丁），建立一步直达的 L3 按需加载表；将 17 份碎片化 `methods/*.md` 收敛合并为 7 份高内聚、零跨文件复述的单一事实源方法文档（`intake-and-guidance`、`domain-design`、`composition-and-state`、`refinement-and-maintenance`、`evolution`、`review-and-verification`、`delivery-and-governance`），并修正 `generation-suite.json` 案例数口径（6 个）。
+- **补齐第一性原理设计与持久化产物治理体系**：新增负面约束四维判别（不可逆红线、授权隐私合规、近邻排他路由、带条件与正向出口的反强先验护栏）与删除反事实测试；补齐高内聚低耦合、单包多阶段 `workflow-pack` 阶段隔离与显式落盘交接、持久化状态热冷分离 / 索引与正文分离 / 有界 Schema / 脚本输出上下文友好，以及样本外泛化验证与反静态检查器过拟合约束。
+- **信任审计与进化门禁加固**：`trust_audit` 改用 Python AST 分析 `.py` 脚本能力（覆盖多导入、别名、局部别名重绑、`getattr`/动态导入、`from os import *`、`from builtins import open/input`、`Path.open`、`shutil`、`os.posix_spawn`，并消除 `zipfile.ZipFile.open`/`builtins.open("x", "r")`/`os.open(..., os.O_RDONLY)` 误报），新增去注释后的常见非 Python 脚本（`.sh/.ps1/.js/.ts` 等，含 `2>err.log` 重定向与 `node:fs/promises` 直接写入）能力与秘密扫描，并核验 `security/permission_policy.json` 语义（被 `deny` 能力及 `default: deny` 下未声明能力阻断，其余未声明能力告警）；多 Skill 包子组件自动继承包根权限策略。`evolve apply` 修复提案 `record_type` 校验、单 Skill 结构失败误报身份变更、子 Skill 错误定位、回放 `status`/`passed` 矛盾、空路由骨架预览阻断、目录替换回滚防护，并新增 `action: "delete"` 及 `.jsonl`/`VERSION` 支持。
+- **创建器、模板、解析器与 CLI 确定性修复**：修复 `create.py` 覆盖 `ye.py create` 显式 CLI 参数、`--quality-check` 与 `--success-signal` 合并丢失及双破折号、多条目 `inputs/outputs` 破坏模板行内列表、`--input-description` 分号解析分裂、提交前在 staging 目录校验、`save_skill` 返回完整路径列表；移除模板首行多余 `---`、精简双语章节、修复 `materials/tools/permissions` 行内列表渲染损坏并使 `minimal.md` 通过 `evaluate.py --strict`；`skill_utils` 补齐 5 个模板占位符、`maturity_tier` 枚举校验与中文加权 token 估算；`package`/`review`/`feedback_parser`/`adapters`/`upgrade-check`/`release-check`/`atlas`/`materialize_example` 均补齐缺陷、非 UTF-8 异常容错与统一异常边界，分发打包默认排除 `tests/` 并支持 `--no-zip`。
+- **清理元数据死字段**：移除 `manifest.json` 及示例清单元数据未消费字段与旧版 `.yao` / `yao-meta-skill-custom` 残留；补充 3 条覆盖四维负面约束、单包多阶段状态治理与样本外反过拟合的行为评测计划。
+
+验证：115 项自动化回归全部通过；`validate.py --strict`、`evaluate.py --strict`、`ye.py review . --no-report`、`compileall`、`git diff --check` 和全量 Markdown 相对链接检查通过。本轮未执行新会话模型或真实客户端行为重放。
+
 ## 2.5.0 改进
 
 - 确立第一性原理局部精修与重构方法（`methods/root-analysis.md` 与 `SKILL.md`）：要求先追问信息流顺序、指令冲突/稀释与判断锚点，优先通过调整步骤顺序、输入输出契约或删减合并解决问题，禁止叠加“禁止/注意”补丁或向目标 Skill 注入免责与防御性废话。

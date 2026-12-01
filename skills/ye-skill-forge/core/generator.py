@@ -28,31 +28,55 @@ def generate_skill(skill_data, template_type="standard"):
     else:
         workflow_text = str(workflow_steps)
 
-    exclusions = skill_data.get("exclusions", [])
-    if isinstance(exclusions, list):
-        exclusions_text = "\n".join(f"- {item}" for item in exclusions)
-    else:
-        exclusions_text = str(exclusions)
-
     def as_lines(value, fallback):
         if isinstance(value, list):
-            text = "\n".join(f"- {item}" for item in value if str(item).strip())
+            cleaned = [re.sub(r"^\s*[-*]\s+", "", str(item).strip()) for item in value if str(item).strip()]
+            text = "\n".join(f"- {item}" for item in cleaned if item)
         else:
-            text = str(value or "")
+            raw = str(value or "").strip()
+            if raw:
+                items = [re.sub(r"^\s*[-*]\s+", "", line.strip()) for line in raw.splitlines() if line.strip()]
+                text = "\n".join(f"- {item}" for item in items if item)
+            else:
+                text = ""
         return text.strip() or fallback
 
-    def as_materials(value, fallback):
-        return as_lines(value, fallback)
+    def as_inline(value, fallback):
+        if isinstance(value, list):
+            cleaned = [re.sub(r"^\s*[-*]\s+", "", " ".join(str(item).split())).strip() for item in value if str(item).strip()]
+            text = "；".join(item for item in cleaned if item)
+        else:
+            lines = [re.sub(r"^\s*[-*]\s+", "", " ".join(line.split())).strip() for line in str(value or "").splitlines() if line.strip()]
+            text = "；".join(line for line in lines if line)
+        return text.strip() or fallback
+
+    def merged_signals(signals, quality):
+        items = []
+        for source in (signals, quality):
+            if isinstance(source, list):
+                raw_items = source
+            elif isinstance(source, str) and source.strip():
+                raw_items = source.splitlines()
+            else:
+                raw_items = []
+            for entry in raw_items:
+                cleaned = re.sub(r"^\s*[-*]\s+", "", str(entry).strip()).strip()
+                if cleaned and cleaned not in items:
+                    items.append(cleaned)
+        return items
+
+    exclusions_text = as_lines(skill_data.get("exclusions"), "- 不处理职责之外的请求")
+    combined_signals = merged_signals(skill_data.get("success_signals"), skill_data.get("quality_standards"))
 
     values = {
         "{skill_name}": skill_data.get("display_name") or skill_data.get("name", "New Skill"),
         "{job_description}": skill_data.get("job", ""),
         "{workflow_steps}": workflow_text or "1. 读取全部输入\n2. 执行工作流\n3. 按契约检查输出",
-        "{input_description}": skill_data.get("input_description") or "待作者明确接受的输入及缺失字段处理（骨架）。",
-        "{output_format}": skill_data.get("output_format") or "待作者明确输出契约（骨架）。",
+        "{input_description}": as_inline(skill_data.get("input_description"), "待作者明确接受的输入及缺失字段处理（骨架）。"),
+        "{output_format}": as_inline(skill_data.get("output_format"), "待作者明确输出契约（骨架）。"),
         "{output_format_example}": skill_data.get("output_format_example", "text"),
         "{output_example}": skill_data.get("output_example", "有代表性的输出示例。"),
-        "{exclusions}": exclusions_text or "- 不处理职责之外的请求",
+        "{exclusions}": exclusions_text,
         "{quality_standards}": skill_data.get("quality_standards") or "待作者明确可检查的成功条件（骨架）。",
         "{references}": as_lines(skill_data.get("references"), "只在引用能解决真实歧义时加入。"),
         "{architecture_description}": skill_data.get("architecture", "只有工作流确实需要时才拆分组件。"),
@@ -62,12 +86,12 @@ def generate_skill(skill_data, template_type="standard"):
         "{target_user}": skill_data.get("target_user") or "待明确；不影响低风险骨架生成。",
         "{user_result}": skill_data.get("user_result") or skill_data.get("output_format") or "待明确用户最终要得到的结果。",
         "{reusable_method}": skill_data.get("reusable_method") or "待从真实材料、成功做法或规范中提炼。",
-        "{materials}": as_materials(skill_data.get("materials"), "正常工作所需的用户材料和已确认参考"),
-        "{tools}": as_materials(skill_data.get("tools"), "仅使用完成结果所需的确定性工具"),
-        "{permissions}": as_materials(skill_data.get("permissions"), "按用户授权和外部动作边界执行"),
+        "{materials}": as_inline(skill_data.get("materials"), "正常工作所需的用户材料和已确认参考"),
+        "{tools}": as_inline(skill_data.get("tools"), "仅使用完成结果所需的确定性工具"),
+        "{permissions}": as_inline(skill_data.get("permissions"), "按用户授权和外部动作边界执行"),
         "{trigger_examples}": as_lines(skill_data.get("trigger_examples"), "- 用户明确提出该重复任务"),
         "{near_neighbors}": as_lines(skill_data.get("near_neighbors"), "- 与本任务相邻但属于其他职责的请求"),
-        "{success_signals}": as_lines(skill_data.get("success_signals") or skill_data.get("quality_standards"), "- 输出满足契约并保留可核查依据"),
+        "{success_signals}": as_lines(combined_signals, "- 输出满足契约并保留可核查依据"),
         "{composition_contract}": skill_data.get("composition_contract", "单一 Skill 直接完成工作；需要拆分时先定义 Router 和交接契约。"),
     }
     def replace_placeholder(match):
@@ -130,7 +154,6 @@ def generate_manifest(skill_data):
         "updated_at": now,
         "status": "draft",
         "maturity_tier": skill_data.get("maturity_tier", "scaffold"),
-        "lifecycle_stage": "authoring",
         "review_cadence": "as-needed",
         "license": skill_data.get("license", ""),
         "created_by": "ye-skill-forge",
@@ -196,7 +219,7 @@ def generate_interface(skill_data):
     }
 
 
-def save_skill(skill_content, manifest, output_dir, interface=None, trigger_cases=None):
+def save_skill(skill_content, manifest, output_dir, interface=None, trigger_cases=None, validator=None):
     """Create a new package atomically; never overwrite an existing target."""
     output_path = Path(output_dir).expanduser()
     if not output_path.is_absolute():
@@ -207,6 +230,7 @@ def save_skill(skill_content, manifest, output_dir, interface=None, trigger_case
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix=f".{output_path.name}-", dir=output_path.parent))
+    written = ["SKILL.md", "manifest.json"]
     try:
         with (staging / "SKILL.md").open("w", encoding="utf-8", newline="\n") as stream:
             stream.write(skill_content)
@@ -220,14 +244,18 @@ def save_skill(skill_content, manifest, output_dir, interface=None, trigger_case
             agents_dir.mkdir()
             with (agents_dir / "interface.yaml").open("w", encoding="utf-8", newline="\n") as stream:
                 yaml.safe_dump(interface, stream, allow_unicode=True, sort_keys=False)
+            written.append("agents/interface.yaml")
         if trigger_cases:
             (staging / "evals").mkdir()
             with (staging / "evals" / "trigger_cases.json").open("w", encoding="utf-8", newline="\n") as stream:
                 json.dump(trigger_cases, stream, indent=2, ensure_ascii=False)
                 stream.write("\n")
+            written.append("evals/trigger_cases.json")
+        if validator is not None:
+            validator(staging)
         staging.rename(output_path)
     except Exception:
         shutil.rmtree(staging, ignore_errors=True)
         raise
 
-    return str(output_path / "SKILL.md"), str(output_path / "manifest.json")
+    return tuple(str(output_path / rel) for rel in written)

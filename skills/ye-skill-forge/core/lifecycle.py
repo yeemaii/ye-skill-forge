@@ -1,5 +1,6 @@
 """Ye 的轻量生命周期能力：IR、信任、交付、运营和组合审查。"""
 
+import ast
 import hashlib
 import json
 import re
@@ -15,7 +16,7 @@ from core.behavior import summarize_evidence
 from core.package import read_skill_manifest
 
 
-GENERATED_DIRS = {"reports", "dist", ".git", "__pycache__", ".yao", ".codex", ".ye", ".venv", "venv", "env", ".pytest_cache", ".mypy_cache", ".idea", ".vscode"}
+GENERATED_DIRS = {"reports", "dist", ".git", "__pycache__", ".codex", ".ye", ".venv", "venv", "env", ".pytest_cache", ".mypy_cache", ".idea", ".vscode"}
 LOCAL_FILES = {".DS_Store", "Thumbs.db", "desktop.ini", ".coverage"}
 ENV_TEMPLATES = {".env.example", ".env.sample", ".env.template"}
 SECRET_PATTERNS = (
@@ -26,11 +27,35 @@ ENV_SECRET_NAME = re.compile(r"(?:^|_)(?:API_?KEY|ACCESS_KEY|PRIVATE_KEY|SECRET|
 ENV_PLACEHOLDER = re.compile(r"^(?:your[-_].+|replace[-_].+|change[-_]?(?:me|this)|placeholder|example|sample|dummy|<[^>]+>|\$\{[^}]+\})$", re.IGNORECASE)
 CAPABILITY_PATTERNS = {
     "subprocess": re.compile(r"(?m)^\s*(?:import|from)\s+subprocess\b|\b(?:subprocess\.\w+|os\.system|os\.popen)\s*\("),
-    "network": re.compile(r"(?m)^\s*(?:import|from)\s+(?:requests|urllib|httpx|socket|aiohttp)\b|\b(?:requests\.(?:get|post|put|delete|head|patch|request|Session)|urllib\.request|httpx\.\w+|socket\.socket)\b"),
-    "file_write": re.compile(r"\.(?:write_text|write_bytes)\s*\(|\bopen\([^\n]+['\"][wa]"),
+    "network": re.compile(r"(?m)^\s*(?:import|from)\s+(?:requests|urllib\.request|urllib3|httpx|socket|aiohttp)\b|\b(?:requests\.(?:get|post|put|delete|head|patch|request|Session)|urllib\.request|httpx\.\w+|socket\.socket)\b"),
+    "file_write": re.compile(r"\.(?:write_text|write_bytes)\s*\(|\bopen\([^\n]*['\"][wax+]"),
     "interactive": re.compile(r"(?<!\.)\binput\s*\(|\bprompt_toolkit\b"),
 }
+SHELL_SCRIPT_EXTENSIONS = {".sh", ".bash", ".zsh", ".ps1", ".bat", ".cmd"}
+JS_TS_SCRIPT_EXTENSIONS = {".js", ".mjs", ".cjs", ".ts"}
+NON_PY_SCRIPT_EXTENSIONS = SHELL_SCRIPT_EXTENSIONS | JS_TS_SCRIPT_EXTENSIONS | {".rb", ".pl"}
+NON_PY_CAPABILITY_PATTERNS = {
+    "network": re.compile(r"(?i)\b(?:curl|wget|Invoke-WebRequest|Invoke-RestMethod|iwr|irm|nc|netcat|fetch|axios)\b|\bhttps?\.request\b|\bnet\.connect\b"),
+    "subprocess": re.compile(r"(?i)\b(?:child_process|Start-Process|Invoke-Expression|iex)\b|\b(?:bash|sh|zsh|cmd|powershell|pwsh)\s+(?:-c|/c|-Command)\b"),
+    "file_write": re.compile(r"(?i)\b(?:Set-Content|Add-Content|Out-File|Remove-Item|New-Item|tee)\b|\b(?:rm|mv|cp)\s+(?:-[A-Za-z]+\s+)*\S|\bfs\.(?:writeFile|appendFile|rm|unlink|mkdir|rename|copyFile)\w*\b|\b(?:Bun\.write|Deno\.writeTextFile|Deno\.writeFile)\b"),
+    "interactive": re.compile(r"(?i)\bread\s+-[A-Za-z]*p\b|\bRead-Host\b"),
+}
+JS_FS_IMPORT_PATTERN = re.compile(r"""(?:from\s+['"](?:node:)?fs(?:/promises)?['"]|require\s*\(\s*['"](?:node:)?fs(?:/promises)?['"]\s*\))""")
+JS_FS_DIRECT_WRITE_PATTERN = re.compile(r"\b(?:writeFile|writeFileSync|appendFile|appendFileSync|rm|rmSync|unlink|unlinkSync|mkdir|mkdirSync|rename|renameSync|copyFile|copyFileSync)\s*\(")
+SHELL_REDIRECT_WRITE_PATTERN = re.compile(r"(?<![=<>-])>{1,2}\s*(?!&)(?!/dev/null\b)[\w./$~\"'`]")
 ARGPARSE_PATTERN = re.compile(r"(?m)^\s*(?:import|from)\s+argparse\b|\bargparse\.ArgumentParser\b")
+NETWORK_MODULES = {"requests", "urllib.request", "urllib3", "httpx", "aiohttp", "socket", "http.client", "ftplib", "smtplib", "websockets", "paramiko", "grpc", "xmlrpc"}
+SUBPROCESS_MODULES = {"subprocess", "pty"}
+OS_WRITE_FUNCS = {"remove", "unlink", "rename", "replace", "mkdir", "makedirs", "rmdir", "removedirs", "chmod"}
+OS_READONLY_FLAGS = {
+    "O_RDONLY", "O_BINARY", "O_CLOEXEC", "O_NONBLOCK", "O_NOFOLLOW",
+    "O_DIRECTORY", "O_NOCTTY", "O_NOATIME", "O_LARGEFILE", "O_TEXT", "O_SEQUENTIAL", "O_RANDOM",
+}
+SHUTIL_WRITE_PREFIXES = ("copy", "make_archive", "unpack_archive")
+SHUTIL_WRITE_FUNCS = {"move", "rmtree"}
+PATH_WRITE_METHODS = {"write_text", "write_bytes", "unlink", "rmdir", "mkdir", "rename", "replace", "touch", "chmod", "symlink_to", "hardlink_to", "extractall", "extract"}
+OPEN_TWO_ARG_MODULES = {"builtins", "io", "codecs", "tarfile", "gzip", "bz2", "lzma"}
+MODE_LITERAL_PATTERN = re.compile(r"^[rwxabtU+]+$")
 
 
 def utc_now():
@@ -43,7 +68,7 @@ def read_json(path, default=None):
         return default
     try:
         return json.loads(path.read_text(encoding="utf-8-sig"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return default
 
 
@@ -132,13 +157,22 @@ def tree_sha256(root):
     return digest.hexdigest()
 
 
-def _distribution_files(root):
-    files = list(iter_source_files(root))
+def _distribution_files(root, *, include_tests=False):
+    files = [
+        (path, rel)
+        for path, rel in iter_source_files(root)
+        if include_tests or "tests" not in rel.parts
+    ]
     engine_root = Path(__file__).resolve().parents[1]
-    license_file = engine_root.parents[1] / "LICENSE"
+    license_file = (engine_root.parents[1] / "LICENSE") if len(engine_root.parents) > 1 else None
     # Keep the canonical license at repository level, but include it when
     # distributing Ye itself. User-created Skills do not inherit it.
-    if Path(root).resolve() == engine_root and license_file.is_file() and not any(rel == Path("LICENSE") for _source, rel in files):
+    if (
+        Path(root).resolve() == engine_root
+        and license_file is not None
+        and license_file.is_file()
+        and not any(rel == Path("LICENSE") for _source, rel in files)
+    ):
         files.append((license_file, Path("LICENSE")))
     return files
 
@@ -159,7 +193,7 @@ def build_skill_ir(root):
             "contract": {"package_type": manifest.get("package_type"), "has_router": bool(manifest.get("router")), "child_count": len(children), "has_handoff": bool((manifest.get("contracts") or {}).get("handoff"))},
             "resources": {"children": [{"name": item["name"], "path": item["path"]} for item in children], "shared": manifest.get("shared", [])},
             "composition": {"router": manifest.get("router"), "routing": manifest.get("routing", {}), "handoff": (manifest.get("contracts") or {}).get("handoff", {})},
-            "risk": {"maturity_tier": manifest.get("maturity_tier", "scaffold"), "target_platforms": manifest.get("target_platforms", ["agent-skills-compatible"])},
+            "risk": {"maturity_tier": manifest.get("maturity_tier", "scaffold"), "target_platforms": manifest.get("target_platforms", ["generic"])},
         }
     root, skill_file, metadata, _frontmatter, body = load_skill(root)
     headings = [line.lstrip("#").strip() for line in body.splitlines() if line.startswith("#")]
@@ -175,9 +209,23 @@ def build_skill_ir(root):
         "identity": {"name": metadata.get("name"), "description": metadata.get("description", "")},
         "contract": {
             "headings": headings,
-            "has_workflow": any("workflow" in h.lower() or any(term in h for term in ("流程", "生命周期", "工作流", "工作模式", "创建和改进")) for h in headings),
-            "has_input_output": any("input" in h.lower() or "output" in h.lower() or "输入" in h or "输出" in h for h in headings),
-            "has_boundaries": any("bound" in h.lower() or "范围" in h or "边界" in h for h in headings),
+            "has_workflow": any(
+                "workflow" in h.lower()
+                or any(term in h for term in ("流程", "生命周期", "工作流", "工作模式", "工作方式", "步骤", "创建", "方法", "做法", "执行"))
+                for h in headings
+            ),
+            "has_input_output": any(
+                "input" in h.lower()
+                or "output" in h.lower()
+                or any(term in h for term in ("输入", "输出", "交付", "契约", "产物", "材料"))
+                for h in headings
+            ),
+            "has_boundaries": any(
+                "bound" in h.lower()
+                or "scope" in h.lower()
+                or any(term in h for term in ("范围", "边界", "非目标", "门禁", "限制", "触发", "适用"))
+                for h in headings
+            ),
             "has_root_problem": bool(design.get("root_problem")),
             "has_routing_boundary": bool(design.get("triggers") or design.get("near_neighbors")),
             "has_success_signals": bool(design.get("success_signals")),
@@ -206,7 +254,7 @@ def build_skill_ir(root):
             "maturity_tier": manifest.get("maturity_tier", "scaffold"),
             "owner": manifest.get("owner"),
             "review_cadence": manifest.get("review_cadence"),
-            "target_platforms": manifest.get("target_platforms", ["agent-skills-compatible"]),
+            "target_platforms": manifest.get("target_platforms", ["generic"]),
         },
     }
 
@@ -236,48 +284,421 @@ def _env_template_has_secret(text):
     return False
 
 
-def trust_audit(root, *, persist=True):
+def _dotted_name(node):
+    parts = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    if isinstance(node, ast.Name):
+        parts.append(node.id)
+        return ".".join(reversed(parts))
+    return None
+
+
+def _call_mode_node(call, positional_index):
+    for kw in call.keywords:
+        if kw.arg == "mode":
+            return kw.value
+    if len(call.args) > positional_index:
+        return call.args[positional_index]
+    return None
+
+
+def _mode_is_write(node):
+    if node is None:
+        return False
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return any(flag in node.value for flag in "wax+")
+    return True
+
+
+def _os_open_flags_is_write(node, resolve_dotted):
+    if node is None:
+        return False
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+        return _os_open_flags_is_write(node.left, resolve_dotted) or _os_open_flags_is_write(node.right, resolve_dotted)
+    dotted = _dotted_name(node)
+    if dotted:
+        resolved = resolve_dotted(dotted)
+        tail = resolved.rpartition(".")[2]
+        return tail not in OS_READONLY_FLAGS
+    return True
+
+
+def _strip_non_py_comments(text, suffix):
+    if suffix in JS_TS_SCRIPT_EXTENSIONS:
+        pattern = re.compile(
+            r"""("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)|/\*[\s\S]*?\*/|//[^\r\n]*"""
+        )
+        return pattern.sub(lambda m: m.group(1) if m.group(1) is not None else " ", text)
+    if suffix in {".bat", ".cmd"}:
+        return re.sub(r"(?im)^\s*(?:rem(?:\s|$)|::).*$", "", text)
+    if suffix == ".ps1":
+        block_pattern = re.compile(r"""("(?:`.|""|[^"])*"|'(?:''|[^'])*')|<#[\s\S]*?#>""")
+        text = block_pattern.sub(lambda m: m.group(1) if m.group(1) is not None else " ", text)
+    hash_pattern = re.compile(r"""("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|(?:^|(?<=\s))#[^\r\n]*""", re.MULTILINE)
+    return hash_pattern.sub(lambda m: m.group(1) if m.group(1) is not None else "", text)
+
+
+def _analyze_python_script(text):
+    try:
+        tree = ast.parse(text)
+    except SyntaxError as exc:
+        return None, False, False, f"Python 语法错误 (line {exc.lineno}): {exc.msg}"
+
+    caps = set()
+    has_argparse = False
+    is_internal_module = False
+    module_aliases = {}
+    symbol_imports = {}
+    star_imports = set()
+    var_aliases = {}
+    path_vars = set()
+
+    def check_module(mod_name):
+        nonlocal has_argparse
+        if not mod_name:
+            return
+        top = mod_name.split(".")[0]
+        if mod_name in SUBPROCESS_MODULES or top in SUBPROCESS_MODULES:
+            caps.add("subprocess")
+        if mod_name in NETWORK_MODULES or top in NETWORK_MODULES:
+            caps.add("network")
+        if mod_name == "prompt_toolkit" or top == "prompt_toolkit":
+            caps.add("interactive")
+        if mod_name == "argparse" or top == "argparse":
+            has_argparse = True
+
+    def resolve_dotted(dotted):
+        if not dotted:
+            return ""
+        parts = dotted.split(".")
+        head = parts[0]
+        rest = parts[1:]
+        if head in var_aliases:
+            base = var_aliases[head]
+            return ".".join([base, *rest]) if rest else base
+        if head in symbol_imports:
+            mod, orig = symbol_imports[head]
+            base = f"{mod}.{orig}" if mod else orig
+            return ".".join([base, *rest]) if rest else base
+        if head in module_aliases:
+            base = module_aliases[head]
+            return ".".join([base, *rest]) if rest else base
+        return dotted
+
+    def is_path_expr(expr):
+        if isinstance(expr, ast.Name):
+            return expr.id in path_vars
+        if isinstance(expr, ast.Call):
+            dotted = _dotted_name(expr.func)
+            resolved = resolve_dotted(dotted) if dotted else ""
+            if resolved in {"pathlib.Path", "pathlib.PosixPath", "pathlib.WindowsPath", "pathlib.PurePath"}:
+                return True
+            if isinstance(expr.func, ast.Attribute) and is_path_expr(expr.func.value):
+                return expr.func.attr in {"resolve", "expanduser", "with_name", "with_suffix", "joinpath", "absolute"}
+        if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Div):
+            return is_path_expr(expr.left)
+        if isinstance(expr, ast.Attribute) and expr.attr == "parent":
+            return is_path_expr(expr.value)
+        return False
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                check_module(alias.name)
+                if alias.asname:
+                    module_aliases[alias.asname] = alias.name
+                else:
+                    top = alias.name.split(".")[0]
+                    module_aliases[top] = top
+        elif isinstance(node, ast.ImportFrom):
+            mod = node.module or ""
+            check_module(mod)
+            for alias in node.names:
+                if alias.name == "*":
+                    if mod:
+                        star_imports.add(mod)
+                    continue
+                full = f"{mod}.{alias.name}" if mod else alias.name
+                check_module(full)
+                local = alias.asname or alias.name
+                symbol_imports[local] = (mod, alias.name)
+
+    def _dynamic_import_arg(call_node):
+        dotted = _dotted_name(call_node.func)
+        resolved = resolve_dotted(dotted) if dotted else ""
+        if resolved in {"__import__", "builtins.__import__", "importlib.import_module"} and call_node.args:
+            first = call_node.args[0]
+            if isinstance(first, ast.Constant) and isinstance(first.value, str):
+                return first.value
+        return None
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            targets = [t for t in node.targets if isinstance(t, ast.Name)]
+            value = node.value
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.value is not None:
+            targets = [node.target]
+            value = node.value
+        else:
+            continue
+        for target in targets:
+            if (
+                target.id == "SCRIPT_INTERFACE"
+                and isinstance(value, ast.Constant)
+                and value.value == "internal-module"
+            ):
+                is_internal_module = True
+            if isinstance(value, ast.Call):
+                dyn_mod = _dynamic_import_arg(value)
+                if dyn_mod:
+                    check_module(dyn_mod)
+                    module_aliases[target.id] = dyn_mod
+                    continue
+            if is_path_expr(value):
+                path_vars.add(target.id)
+                continue
+            rhs_dotted = _dotted_name(value)
+            if rhs_dotted:
+                resolved_rhs = resolve_dotted(rhs_dotted)
+                if resolved_rhs and resolved_rhs != target.id and "." in resolved_rhs:
+                    var_aliases[target.id] = resolved_rhs
+
+    def check_resolved_call(mod, attr, call_node):
+        if mod == "os":
+            if attr in {"system", "popen", "posix_spawn", "posix_spawnp"} or attr.startswith(("spawn", "exec", "fork")):
+                caps.add("subprocess")
+                return True
+            if attr in OS_WRITE_FUNCS:
+                caps.add("file_write")
+                return True
+            if attr == "open":
+                flags_node = next((kw.value for kw in call_node.keywords if kw.arg == "flags"), None)
+                if flags_node is None and len(call_node.args) > 1:
+                    flags_node = call_node.args[1]
+                if _os_open_flags_is_write(flags_node, resolve_dotted):
+                    caps.add("file_write")
+                return True
+            if attr == "fdopen":
+                if _mode_is_write(_call_mode_node(call_node, 1)):
+                    caps.add("file_write")
+                return True
+            return False
+        if mod == "shutil" and (attr in SHUTIL_WRITE_FUNCS or attr.startswith(SHUTIL_WRITE_PREFIXES)):
+            caps.add("file_write")
+            return True
+        if mod in {"subprocess", "pty"}:
+            caps.add("subprocess")
+            return True
+        if mod in NETWORK_MODULES or mod.startswith(("urllib.request", "http.client", "requests", "httpx", "aiohttp", "urllib3", "socket")):
+            caps.add("network")
+            return True
+        if mod in OPEN_TWO_ARG_MODULES and attr == "open":
+            if _mode_is_write(_call_mode_node(call_node, 1)):
+                caps.add("file_write")
+            return True
+        if mod == "zipfile" and attr == "ZipFile":
+            if _mode_is_write(_call_mode_node(call_node, 1)):
+                caps.add("file_write")
+            return True
+        if mod == "getpass" and attr == "getpass":
+            caps.add("interactive")
+            return True
+        if mod == "builtins" and attr == "input":
+            caps.add("interactive")
+            return True
+        if mod == "asyncio" and attr in {"create_subprocess_exec", "create_subprocess_shell"}:
+            caps.add("subprocess")
+            return True
+        if mod == "asyncio" and attr in {"open_connection", "start_server"}:
+            caps.add("network")
+            return True
+        return False
+
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        dyn_mod = _dynamic_import_arg(node)
+        if dyn_mod:
+            check_module(dyn_mod)
+            continue
+
+        func = node.func
+        # Handle getattr(mod, "func")(...) dynamic attribute dispatch
+        if isinstance(func, ast.Call):
+            inner_dotted = _dotted_name(func.func)
+            inner_resolved = resolve_dotted(inner_dotted) if inner_dotted else ""
+            if inner_resolved in {"getattr", "builtins.getattr"} and len(func.args) >= 2:
+                base_dotted = _dotted_name(func.args[0])
+                attr_arg = func.args[1]
+                if base_dotted and isinstance(attr_arg, ast.Constant) and isinstance(attr_arg.value, str):
+                    resolved_base = resolve_dotted(base_dotted)
+                    check_resolved_call(resolved_base, attr_arg.value, node)
+            continue
+
+        dotted = _dotted_name(func)
+        resolved = resolve_dotted(dotted) if dotted else ""
+
+        if isinstance(func, ast.Name):
+            if resolved != func.id and "." in resolved:
+                mod, _, attr = resolved.rpartition(".")
+                check_resolved_call(mod, attr, node)
+            else:
+                if func.id == "open":
+                    if _mode_is_write(_call_mode_node(node, 1)):
+                        caps.add("file_write")
+                elif func.id == "input":
+                    caps.add("interactive")
+                else:
+                    for mod in star_imports:
+                        if check_resolved_call(mod, func.id, node):
+                            break
+        elif isinstance(func, ast.Attribute):
+            attr = func.attr
+            prefix = resolved.rpartition(".")[0] if resolved else ""
+            if prefix and check_resolved_call(prefix, attr, node):
+                continue
+            if attr in PATH_WRITE_METHODS:
+                caps.add("file_write")
+            elif attr == "open":
+                mode_kw = next((kw.value for kw in node.keywords if kw.arg == "mode"), None)
+                if mode_kw is not None:
+                    if _mode_is_write(mode_kw):
+                        caps.add("file_write")
+                elif is_path_expr(func.value):
+                    if node.args and _mode_is_write(node.args[0]):
+                        caps.add("file_write")
+                elif node.args:
+                    first = node.args[0]
+                    first_is_mode = isinstance(first, ast.Constant) and isinstance(first.value, str) and bool(MODE_LITERAL_PATTERN.fullmatch(first.value))
+                    if len(node.args) == 1:
+                        if first_is_mode and _mode_is_write(first):
+                            caps.add("file_write")
+                    else:
+                        second = node.args[1]
+                        second_is_mode = isinstance(second, ast.Constant) and isinstance(second.value, str) and bool(MODE_LITERAL_PATTERN.fullmatch(second.value))
+                        if second_is_mode:
+                            if _mode_is_write(second):
+                                caps.add("file_write")
+                        elif first_is_mode:
+                            if _mode_is_write(first):
+                                caps.add("file_write")
+                        elif not isinstance(second, ast.Constant):
+                            caps.add("file_write")
+
+    return sorted(caps), has_argparse, is_internal_module, None
+
+
+def _validate_permission_policy(root, capabilities, findings, policy_root=None):
+    policy_path = root / "security" / "permission_policy.json"
+    policy_rel = "security/permission_policy.json"
+    effective_root = root
+    inherited = False
+    if not policy_path.is_file() and policy_root is not None:
+        effective_root = Path(policy_root).resolve()
+        candidate = effective_root / "security" / "permission_policy.json"
+        if candidate.is_file():
+            policy_path = candidate
+            inherited = True
+    if not policy_path.is_file():
+        if capabilities:
+            findings.append({"severity": "warn", "code": "permission-policy", "path": policy_rel, "message": "脚本声明了高权限能力但缺少权限策略"})
+        return False, inherited
+    if policy_path.is_symlink() or not is_within(policy_path, effective_root):
+        findings.append({"severity": "block", "code": "permission-policy-invalid", "path": policy_rel, "message": "permission_policy.json 不能通过链接超出包边界"})
+        return False, inherited
+    try:
+        policy = json.loads(policy_path.read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        findings.append({"severity": "block", "code": "permission-policy-invalid", "path": policy_rel, "message": f"permission_policy.json 不是有效 JSON: {exc}"})
+        return False, inherited
+    if not isinstance(policy, dict):
+        findings.append({"severity": "block", "code": "permission-policy-invalid", "path": policy_rel, "message": "permission_policy.json 必须是 JSON 对象"})
+        return False, inherited
+    policy_caps = policy.get("capabilities")
+    if not isinstance(policy_caps, dict):
+        findings.append({"severity": "warn", "code": "permission-policy-schema", "path": policy_rel, "message": "permission_policy.json 缺少 capabilities 映射对象"})
+        return True, inherited
+    default_decision = str(policy.get("default") or "").strip().lower()
+    for cap in sorted(capabilities):
+        entry = policy_caps.get(cap)
+        if entry is None:
+            if default_decision == "deny":
+                findings.append({"severity": "block", "code": "denied-capability", "path": policy_rel, "message": f"脚本使用了未声明的 {cap} 能力，且 permission_policy.json 默认策略为 deny"})
+            else:
+                findings.append({"severity": "warn", "code": "undeclared-capability", "path": policy_rel, "message": f"脚本使用了 {cap} 能力，但 permission_policy.json 未声明该能力"})
+            continue
+        if not isinstance(entry, dict) or not isinstance(entry.get("decision"), str) or not entry["decision"].strip():
+            findings.append({"severity": "warn", "code": "permission-policy-schema", "path": policy_rel, "message": f"permission_policy.json 中 {cap} 缺少有效 decision 字段"})
+            continue
+        decision = entry["decision"].strip().lower()
+        if decision == "deny" or decision.startswith("deny-"):
+            findings.append({"severity": "block", "code": "denied-capability", "path": policy_rel, "message": f"脚本使用了被 permission_policy.json 拒绝的能力: {cap}"})
+    return True, inherited
+
+
+def trust_audit(root, *, persist=True, policy_root=None):
     root = Path(root).resolve()
     findings = []
     capabilities = set()
     scripts = []
     for path, relative in iter_source_files(root):
-        if path.suffix != ".py" or not {"scripts", "core", "shared"}.intersection(relative.parts[:-1]):
+        if "tests" in relative.parts:
             continue
-        text = path.read_text(encoding="utf-8-sig", errors="replace")
-        rel = path.relative_to(root).as_posix()
-        file_caps = [name for name, pattern in CAPABILITY_PATTERNS.items() if pattern.search(text)]
-        has_argparse = bool(ARGPARSE_PATTERN.search(text))
-        capabilities.update(file_caps)
-        scripts.append({"path": rel, "capabilities": file_caps, "argparse": has_argparse})
-        for pattern in SECRET_PATTERNS:
-            if pattern.search(text):
-                findings.append({"severity": "block", "code": "secret-pattern", "path": rel, "message": "发现疑似秘密或私钥模式"})
-        if path.parent == root / "scripts" and not has_argparse and "SCRIPT_INTERFACE = \"internal-module\"" not in text:
-            findings.append({"severity": "warn", "code": "help-surface", "path": rel, "message": "脚本未声明 argparse 或 internal-module 接口"})
-    for path, rel in iter_source_files(root):
-        # 部署配置和引用中的秘密同样会进入分发面；tests 中的虚构凭据是审计回归素材。
-        if "tests" not in rel.parts and (path.suffix.lower() in {".md", ".json", ".yaml", ".yml", ".txt", ".toml", ".ini", ".cfg", ".pem", ".key"} or rel.name in ENV_TEMPLATES):
+        suffix = path.suffix.lower()
+        rel = relative.as_posix()
+        if suffix == ".py":
             text = path.read_text(encoding="utf-8-sig", errors="replace")
-            has_secret = _env_template_has_secret(text) if rel.name in ENV_TEMPLATES else any(pattern.search(text) for pattern in SECRET_PATTERNS)
-            if has_secret:
-                findings.append({"severity": "block", "code": "secret-pattern", "path": rel.as_posix(), "message": "配置或引用中发现疑似秘密或私钥模式"})
-        if rel.name == "requirements.txt":
-            for line in path.read_text(encoding="utf-8-sig", errors="replace").splitlines():
-                if line.strip() and not line.lstrip().startswith("#") and "==" not in line:
-                    findings.append({"severity": "warn", "code": "unpinned-dependency", "path": rel.as_posix(), "message": line.strip()})
-    permission_policy = read_json(root / "security" / "permission_policy.json", None)
-    if capabilities and not permission_policy:
-        findings.append({"severity": "warn", "code": "permission-policy", "path": "security/permission_policy.json", "message": "脚本声明了高权限能力但缺少权限策略"})
+            file_caps, has_argparse, is_internal, syntax_error = _analyze_python_script(text)
+            if syntax_error:
+                findings.append({"severity": "warn", "code": "python-syntax", "path": rel, "message": syntax_error})
+                file_caps = sorted(name for name, pattern in CAPABILITY_PATTERNS.items() if pattern.search(text))
+                has_argparse = bool(ARGPARSE_PATTERN.search(text))
+                is_internal = 'SCRIPT_INTERFACE = "internal-module"' in text
+            capabilities.update(file_caps)
+            scripts.append({"path": rel, "language": "python", "capabilities": file_caps, "argparse": has_argparse})
+            for pattern in SECRET_PATTERNS:
+                if pattern.search(text):
+                    findings.append({"severity": "block", "code": "secret-pattern", "path": rel, "message": "发现疑似秘密或私钥模式"})
+            if path.parent == root / "scripts" and not has_argparse and not is_internal:
+                findings.append({"severity": "warn", "code": "help-surface", "path": rel, "message": "脚本未声明 argparse 或 internal-module 接口"})
+        elif suffix in NON_PY_SCRIPT_EXTENSIONS:
+            text = path.read_text(encoding="utf-8-sig", errors="replace")
+            code_text = _strip_non_py_comments(text, suffix)
+            file_caps_set = {name for name, pattern in NON_PY_CAPABILITY_PATTERNS.items() if pattern.search(code_text)}
+            if suffix in SHELL_SCRIPT_EXTENSIONS and SHELL_REDIRECT_WRITE_PATTERN.search(code_text):
+                file_caps_set.add("file_write")
+            if suffix in JS_TS_SCRIPT_EXTENSIONS and JS_FS_IMPORT_PATTERN.search(code_text) and JS_FS_DIRECT_WRITE_PATTERN.search(code_text):
+                file_caps_set.add("file_write")
+            file_caps = sorted(file_caps_set)
+            capabilities.update(file_caps)
+            scripts.append({"path": rel, "language": suffix.lstrip("."), "capabilities": file_caps, "argparse": None})
+            for pattern in SECRET_PATTERNS:
+                if pattern.search(text):
+                    findings.append({"severity": "block", "code": "secret-pattern", "path": rel, "message": "脚本中发现疑似秘密或私钥模式"})
+        else:
+            # 部署配置和引用中的秘密同样会进入分发面；tests 中的虚构凭据是审计回归素材。
+            if suffix in {".md", ".json", ".yaml", ".yml", ".txt", ".toml", ".ini", ".cfg", ".pem", ".key"} or relative.name in ENV_TEMPLATES:
+                text = path.read_text(encoding="utf-8-sig", errors="replace")
+                has_secret = _env_template_has_secret(text) if relative.name in ENV_TEMPLATES else any(pattern.search(text) for pattern in SECRET_PATTERNS)
+                if has_secret:
+                    findings.append({"severity": "block", "code": "secret-pattern", "path": rel, "message": "配置或引用中发现疑似秘密或私钥模式"})
+            if relative.name == "requirements.txt":
+                for line in path.read_text(encoding="utf-8-sig", errors="replace").splitlines():
+                    if line.strip() and not line.lstrip().startswith("#") and "==" not in line:
+                        findings.append({"severity": "warn", "code": "unpinned-dependency", "path": rel, "message": line.strip()})
+    policy_present, policy_inherited = _validate_permission_policy(root, capabilities, findings, policy_root=policy_root)
     return write_report(root, "security_trust", {
         "ok": not any(item["severity"] == "block" for item in findings),
         "generated_at": utc_now(),
         "capabilities": sorted(capabilities),
         "scripts": scripts,
-        "permission_policy_present": bool(permission_policy),
+        "permission_policy_present": policy_present,
+        "permission_policy_inherited": policy_inherited,
         "findings": findings,
         "evidence_status": "static",
-        "limitations": ["秘密扫描基于静态模式，不能证明不存在敏感数据", "未证明目标客户端的原生权限执行", "未证明外部网络服务或真实客户端行为"],
+        "limitations": ["秘密扫描和 AST/模式分析基于静态源码，不能证明不存在动态敏感数据或反射调用", "未证明目标客户端的原生权限执行", "未证明外部网络服务或真实客户端行为"],
     }, "信任与权限审计", persist=persist)
 
 
@@ -434,7 +855,7 @@ def _safe_output_dir(root, output_dir):
     return output
 
 
-def compile_targets(root, output_dir=None, targets=None):
+def compile_targets(root, output_dir=None, targets=None, *, include_tests=False):
     root = Path(root).resolve()
     output = _safe_output_dir(root, output_dir or root / "dist" / "targets")
     targets = targets or ["generic"]
@@ -447,10 +868,16 @@ def compile_targets(root, output_dir=None, targets=None):
         validation = validate_package(root)
         if not validation["ok"]:
             raise ValueError("SkillPackage 结构无效，先运行 package-validate")
-    if not trust_audit(root)["ok"]:
-        raise ValueError("信任扫描发现阻断项；不能把疑似秘密编译进分发目标")
+    else:
+        findings = validate_skill(root)
+        if any(item["severity"] == "error" for item in findings):
+            raise ValueError("Skill 结构无效，先运行 validate")
+    trust = trust_audit(root, persist=False)
+    if not trust["ok"]:
+        codes = ", ".join(sorted({item["code"] for item in trust.get("findings", []) if item.get("severity") == "block"}))
+        raise ValueError(f"信任扫描发现阻断项（{codes or 'trust-block'}）；拒绝编译进分发目标")
     # 在复制前固定源列表，避免自定义输出目录被递归编译进自身。
-    sources = _distribution_files(root)
+    sources = _distribution_files(root, include_tests=include_tests)
     if any(output == source.parent or output in source.parents for source, _rel in sources):
         raise ValueError("输出目录包含源文件；请选择空目录或 dist 下的新目录")
     output.mkdir(parents=True, exist_ok=True)
@@ -476,20 +903,36 @@ def compile_targets(root, output_dir=None, targets=None):
     return write_report(root, "compiled_targets", report, "目标编译")
 
 
-def package_skill(root, output_dir=None, make_zip=True):
+def package_skill(root, output_dir=None, make_zip=True, *, validate_structure=False, include_tests=False):
     root = Path(root).resolve()
     output = _safe_output_dir(root, output_dir or root / "dist")
-    if not trust_audit(root)["ok"]:
-        raise ValueError("信任扫描发现阻断项；不能把疑似秘密打包")
-    sources = _distribution_files(root)
+    trust = trust_audit(root, persist=False)
+    if not trust["ok"]:
+        codes = ", ".join(sorted({item["code"] for item in trust.get("findings", []) if item.get("severity") == "block"}))
+        raise ValueError(f"信任扫描发现阻断项（{codes or 'trust-block'}）；拒绝打包")
+    sources = _distribution_files(root, include_tests=include_tests)
+    if is_skill_package(root):
+        from core.package import validate_package
+        pkg_validation = validate_package(root)
+        structure_ok = bool(pkg_validation["ok"])
+        structure_findings = pkg_validation.get("findings", [])
+    else:
+        structure_findings = list(validate_skill(root))
+        nested_entries = [rel.as_posix() for _path, rel in sources if rel.name == "SKILL.md" and rel != Path("SKILL.md")]
+        for entry in nested_entries:
+            structure_findings.append({"severity": "error", "code": "undeclared-entry", "path": entry, "message": f"单 Skill 包含未声明的嵌套 SKILL.md: {entry}"})
+        structure_ok = not any(item["severity"] == "error" for item in structure_findings)
+    if validate_structure and not structure_ok:
+        detail = "; ".join(item.get("message", item.get("code", "invalid")) for item in structure_findings if item.get("severity") == "error")
+        raise ValueError(f"Skill 结构无效，拒绝打包: {detail}")
     if any(output == source.parent or output in source.parents for source, _rel in sources):
         raise ValueError("输出目录包含源文件；请选择空目录或 dist 下的新目录")
-    output.mkdir(parents=True, exist_ok=True)
     name = package_manifest(root).get('name', root.name)
     if not isinstance(name, str) or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", name):
         raise ValueError("归档名称必须是合法 Skill 名称")
     archive = output / f"{name}.zip"
     if make_zip:
+        output.mkdir(parents=True, exist_ok=True)
         with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as handle:
             for path, rel in sources:
                 if rel.as_posix().startswith("dist/"):
@@ -502,7 +945,17 @@ def package_skill(root, output_dir=None, make_zip=True):
             entry_count = len(check.infolist())
     else:
         entry_count = 0
-    result = {"ok": archive.is_file() if make_zip else True, "archive": str(archive) if make_zip else None, "source_sha256": tree_sha256(root), "entries": entry_count, "excluded": sorted(GENERATED_DIRS | LOCAL_FILES) + [".env", ".env.* (except example/sample/template)"], "evidence_status": "executed-structure"}
+    excluded = sorted(GENERATED_DIRS | LOCAL_FILES | (set() if include_tests else {"tests"})) + [".env", ".env.* (except example/sample/template)"]
+    result = {
+        "ok": structure_ok and (archive.is_file() if make_zip else True),
+        "structure_ok": structure_ok,
+        "structure_findings": [item for item in structure_findings if item.get("severity") == "error"],
+        "archive": str(archive) if make_zip else None,
+        "source_sha256": tree_sha256(root),
+        "entries": entry_count,
+        "excluded": excluded,
+        "evidence_status": "executed-structure",
+    }
     return write_report(root, "package_verification", result, "包校验")
 
 
@@ -543,9 +996,46 @@ def install_simulate(root, package_dir):
     return write_report(root, "install_simulation", result, "安装模拟")
 
 
+SEMVER_PATTERN = re.compile(
+    r"v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
+    r"(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?"
+    r"(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?"
+)
+
+
 def _version(value):
-    match = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)", str(value or ""))
-    return tuple(int(item) for item in match.groups()) if match else None
+    match = SEMVER_PATTERN.fullmatch(str(value or "").strip())
+    if not match:
+        return None
+    core = tuple(int(item) for item in match.groups()[:3])
+    pre_raw = match.group(4)
+    if pre_raw is None:
+        return (*core, None)
+    pre_parts = []
+    for part in pre_raw.split("."):
+        if part.isdigit():
+            if len(part) > 1 and part.startswith("0"):
+                return None
+            pre_parts.append((0, int(part)))
+        else:
+            pre_parts.append((1, part))
+    return (*core, tuple(pre_parts))
+
+
+def _compare_versions(left, right):
+    if left[:3] != right[:3]:
+        return -1 if left[:3] < right[:3] else 1
+    lpre, rpre = left[3], right[3]
+    if lpre == rpre:
+        return 0
+    if lpre is None:
+        return 1
+    if rpre is None:
+        return -1
+    for litem, ritem in zip(lpre, rpre):
+        if litem != ritem:
+            return -1 if litem < ritem else 1
+    return -1 if len(lpre) < len(rpre) else 1
 
 
 def upgrade_check(root, previous):
@@ -557,10 +1047,17 @@ def upgrade_check(root, previous):
     issues = []
     if not old or not new:
         issues.append("当前或上一版本不是有效 semver")
-    elif new <= old:
+    elif _compare_versions(new, old) <= 0:
         issues.append("当前版本没有高于上一版本")
-    old_targets = set(previous_data.get("target_platforms", []))
-    new_targets = set(current.get("target_platforms", []))
+    raw_old_targets = previous_data.get("target_platforms", [])
+    raw_new_targets = current.get("target_platforms", [])
+    if not isinstance(raw_old_targets, list) or not isinstance(raw_new_targets, list):
+        issues.append("target_platforms 必须是平台名称列表")
+        old_targets = {str(t) for t in raw_old_targets} if isinstance(raw_old_targets, list) else set()
+        new_targets = {str(t) for t in raw_new_targets} if isinstance(raw_new_targets, list) else set()
+    else:
+        old_targets = {str(t) for t in raw_old_targets}
+        new_targets = {str(t) for t in raw_new_targets}
     old_capabilities = {TARGET_ALIASES.get(target, target) for target in old_targets}
     new_capabilities = {TARGET_ALIASES.get(target, target) for target in new_targets}
     if old_capabilities - new_capabilities and new and old and new[0] == old[0]:
@@ -628,14 +1125,17 @@ def _atlas_terms(description):
 
 
 def atlas(workspace, *, persist=True):
-    workspace = Path(workspace).resolve()
+    workspace = Path(workspace).expanduser().resolve()
+    if not workspace.is_dir():
+        raise FileNotFoundError(f"工作区目录不存在: {workspace}")
+    engine_root = Path(__file__).resolve().parents[1]
     skills = []
     for skill_file in workspace.rglob("SKILL.md"):
         try:
             rel_parts = skill_file.relative_to(workspace).parts
         except ValueError:
             rel_parts = skill_file.parts
-        if "ye-skill-forge" in skill_file.parts or "yao-meta-skill-custom" in skill_file.parts:
+        if skill_file.parent.resolve() == engine_root or "ye-skill-forge" in rel_parts[:-1]:
             continue
         if any(part in GENERATED_DIRS or part == "examples" for part in rel_parts[:-1]):
             continue

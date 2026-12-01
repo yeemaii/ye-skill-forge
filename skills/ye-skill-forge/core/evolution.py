@@ -15,7 +15,11 @@ from uuid import uuid4
 from core.lifecycle import GENERATED_DIRS, iter_source_files, package_manifest, read_json, tree_sha256, trust_audit, write_json
 from core.package import local_path, route_eval, validate_package
 from core.skill_utils import is_within, load_skill, validate_skill
-from core.behavior import BEHAVIOR_JUDGES, case_status
+from core.behavior import BEHAVIOR_JUDGES, case_has_contradiction, case_status
+
+
+ALLOWED_TEXT_SUFFIXES = {".md", ".json", ".jsonl", ".yaml", ".yml", ".txt", ".py", ".sh", ".ps1", ".toml", ".cfg", ".ini"}
+ALLOWED_FILENAMES = {"VERSION"}
 
 
 def _now() -> str:
@@ -136,6 +140,8 @@ def apply_evolution(skill_path, packet_path, change_file, evidence_file=None, ap
     root = Path(skill_path).expanduser().resolve()
     packet_path = _ledger_path(root, packet_path)
     packet = _json_object(packet_path)
+    if packet.get("record_type") != "proposal":
+        raise ValueError("apply 需要 proposal 类型的进化提案记录")
     baseline = tree_sha256(root)
     if packet.get("source_sha256") != baseline:
         raise ValueError("源 Skill 已变化；重新记录反馈并审核当前版本")
@@ -144,24 +150,38 @@ def apply_evolution(skill_path, packet_path, change_file, evidence_file=None, ap
         raise ValueError("变更集的 source_sha256 不匹配")
     changes = plan.get("changes")
     if not isinstance(changes, list) or not changes:
-        raise ValueError("changes 需要至少一个 {path, content} 文本变更")
+        raise ValueError("changes 需要至少一个 {path, content} 或 {path, action: 'delete'} 文本变更")
     files = []
     seen = set()
     for change in changes:
-        if not isinstance(change, dict) or not isinstance(change.get("content"), str):
-            raise ValueError("每项变更必须包含 path 和完整文本 content")
+        if not isinstance(change, dict):
+            raise ValueError("每项变更必须是对象")
+        action = change.get("action", "write")
+        if action not in {"write", "delete"}:
+            raise ValueError(f"不支持的变更动作: {action}")
         target = local_path(root, change.get("path"))
         rel = target.relative_to(root)
-        if set(rel.parts).intersection(GENERATED_DIRS) or target.suffix not in {".md", ".json", ".yaml", ".yml", ".txt", ".py"}:
+        if set(rel.parts).intersection(GENERATED_DIRS) or (
+            target.suffix.lower() not in ALLOWED_TEXT_SUFFIXES and target.name not in ALLOWED_FILENAMES
+        ):
             raise ValueError(f"变更只允许源文本文件，不能编辑运行状态或二进制: {rel}")
         if target in seen or target.is_dir():
             raise ValueError(f"变更路径重复或不是文件: {rel}")
         seen.add(target)
         before = target.read_bytes() if target.exists() else None
-        after = change["content"].encode("utf-8")
-        if target.suffix == ".py":
-            compile(change["content"], str(rel), "exec")
-        files.append({"path": rel.as_posix(), "before": before, "after": after})
+        if action == "delete":
+            if change.get("content") is not None:
+                raise ValueError(f"delete 变更不能同时提供 content: {rel}")
+            if before is None:
+                raise ValueError(f"要删除的文件不存在: {rel}")
+            after = None
+        else:
+            if not isinstance(change.get("content"), str):
+                raise ValueError("write 变更必须包含 path 和完整文本 content")
+            after = change["content"].encode("utf-8")
+            if target.suffix.lower() == ".py":
+                compile(change["content"], str(rel), "exec")
+        files.append({"path": rel.as_posix(), "action": action, "before": before, "after": after})
     if not any(item["before"] != item["after"] for item in files):
         raise ValueError("变更集没有实际差异")
     manifest = package_manifest(root)
@@ -176,27 +196,67 @@ def apply_evolution(skill_path, packet_path, change_file, evidence_file=None, ap
             destination.write_bytes(source.read_bytes())
         for item in files:
             destination = candidate / item["path"]
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            destination.write_bytes(item["after"])
+            if item["after"] is None:
+                destination.unlink(missing_ok=True)
+            else:
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_bytes(item["after"])
         if manifest.get("package_type") in {"skill-package", "skill-family"}:
             validation = validate_package(candidate)
-            if validation["ok"]:
-                validation = route_eval(candidate)
+            if not validation["ok"]:
+                messages = [
+                    i.get("message", i.get("code", "invalid"))
+                    for i in validation.get("findings", [])
+                    if i.get("severity") == "error"
+                ]
+                router_path = validation.get("router") or "router"
+                for i in validation.get("router_result", {}).get("findings", []):
+                    if i.get("severity") == "error":
+                        messages.append(f"{router_path}: {i.get('message', i.get('code', 'invalid'))}")
+                for child in validation.get("children", []):
+                    child_label = child.get("path") or child.get("name") or "child"
+                    for i in child.get("findings", []):
+                        if i.get("severity") == "error":
+                            messages.append(f"{child_label}: {i.get('message', i.get('code', 'invalid'))}")
+                detail = "; ".join(messages)
+                raise ValueError(f"候选版本未通过结构门禁: {detail}")
+            route_result = route_eval(candidate)
+            route_errors = [i for i in route_result.get("findings", []) if i.get("severity") == "error"]
+            baseline_route_cases = route_eval(root).get("route_cases", 0)
+            empty_scaffold_ok = (
+                not route_errors
+                and route_result.get("status") == "missing"
+                and baseline_route_cases == 0
+            )
+            if route_errors or (not route_result["ok"] and not empty_scaffold_ok):
+                detail = "; ".join(i.get("message", i.get("code", "invalid")) for i in route_errors) or "路由样例不完整或已被清空"
+                raise ValueError(f"候选版本未通过路由门禁: {detail}")
+            if empty_scaffold_ok:
+                route_result = {**route_result, "ok": True}
+            validation = route_result
             candidate_name = package_manifest(candidate).get("name")
+            root_name = manifest.get("name")
         else:
             findings = validate_skill(candidate)
             validation = {"ok": not any(i["severity"] == "error" for i in findings), "findings": findings}
-            candidate_name = load_skill(candidate)[2].get("name") if validation["ok"] else None
-        if candidate_name != (manifest.get("name") or load_skill(root)[2].get("name")):
+            if not validation["ok"]:
+                detail = "; ".join(i["message"] for i in findings if i["severity"] == "error")
+                raise ValueError(f"候选版本未通过结构门禁: {detail}")
+            candidate_name = load_skill(candidate)[2].get("name")
+            root_name = manifest.get("name") or load_skill(root)[2].get("name")
+        if candidate_name != root_name:
             raise ValueError("进化不能更改 Skill 身份；新职责应创建新 Skill")
-        trust = trust_audit(candidate)
+        trust = trust_audit(candidate, persist=False)
+        if not trust["ok"]:
+            raise ValueError("候选版本未通过信任门禁")
         candidate_hash = tree_sha256(candidate)
-    if not validation["ok"] or not trust["ok"]:
-        raise ValueError("候选版本未通过结构或信任门禁")
     evidence = _json_object(evidence_file) if evidence_file else {}
     cases = evidence.get("cases", [])
-    valid_cases = isinstance(cases, list) and all(
-        isinstance(case, dict) and case_status(case) == "passed" and all(isinstance(case.get(key), str) and case[key].strip() for key in ("input", "expected", "observed"))
+    valid_cases = isinstance(cases, list) and bool(cases) and all(
+        isinstance(case, dict)
+        and not case_has_contradiction(case)
+        and case_status(case) == "passed"
+        and all(isinstance(case.get(key), str) and case[key].strip() for key in ("input", "expected", "observed"))
         for case in cases
     )
     required = {"observed-failure", "near-neighbor"}
@@ -211,12 +271,35 @@ def apply_evolution(skill_path, packet_path, change_file, evidence_file=None, ap
         raise ValueError("应用需要绑定 source/candidate 摘要的原失败例、近邻负例和保留行为回放记录")
     if tree_sha256(root) != baseline:
         raise ValueError("预览期间源 Skill 已变化；拒绝覆盖")
-    event = {"record_type": "application", "created_at": _now(), "proposal": packet_path.name, "source_sha256": baseline, "candidate_sha256": candidate_hash, "deployment_status": "provisional", "application_status": "prepared", "judge_mode": evidence["judge_mode"], "evidence": evidence, "files": [{"path": item["path"], "before_base64": base64.b64encode(item["before"]).decode("ascii") if item["before"] is not None else None, "after_sha256": hashlib.sha256(item["after"]).hexdigest()} for item in files]}
+    event = {
+        "record_type": "application",
+        "created_at": _now(),
+        "proposal": packet_path.name,
+        "source_sha256": baseline,
+        "candidate_sha256": candidate_hash,
+        "deployment_status": "provisional",
+        "application_status": "prepared",
+        "judge_mode": evidence["judge_mode"],
+        "evidence": evidence,
+        "files": [
+            {
+                "path": item["path"],
+                "action": item["action"],
+                "before_base64": base64.b64encode(item["before"]).decode("ascii") if item["before"] is not None else None,
+                "after_sha256": hashlib.sha256(item["after"]).hexdigest() if item["after"] is not None else None,
+            }
+            for item in files
+        ],
+    }
     # 先保存可恢复的旧内容，再写入；失败时恢复已经写入的文件。
     recorded = record_evolution(root, event)
     try:
         for item in files:
-            _atomic_bytes(root / item["path"], item["after"])
+            target = root / item["path"]
+            if item["after"] is None:
+                target.unlink(missing_ok=True)
+            else:
+                _atomic_bytes(target, item["after"])
         event["application_status"] = "applied"
         write_json(recorded["path"], event)
     except Exception:
@@ -255,6 +338,8 @@ def rollback_evolution(skill_path, application_path):
         if set(target.relative_to(root).parts).intersection(GENERATED_DIRS):
             raise ValueError("回滚路径必须是源文件")
         before = base64.b64decode(item["before_base64"], validate=True) if item.get("before_base64") is not None else None
+        if target.is_dir():
+            raise ValueError(f"回滚目标已变为目录，拒绝覆盖: {item['path']}")
         actual = target.read_bytes() if target.exists() else None
         after_hash = hashlib.sha256(actual).hexdigest() if actual is not None else None
         if after_hash != item.get("after_sha256") and not (event["application_status"] == "prepared" and actual == before):

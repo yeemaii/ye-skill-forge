@@ -28,7 +28,7 @@ def _list(value: Any) -> List[str]:
         return [_text(value)] if _text(value) else []
     result = []
     for item in value:
-        item = _text(item)
+        item = re.sub(r"^\s*[-*]\s+", "", _text(item)).strip()
         if item and item not in result:
             result.append(item)
     return result
@@ -176,18 +176,34 @@ QUESTION_BANK = {
 }
 
 
-def high_information_questions(model: Dict[str, Any], limit: int = 2) -> List[Dict[str, str]]:
-    """按会改变架构/边界/风险的程度排序，最多返回少量问题。"""
-    missing = list(model.get("blocking_missing", model.get("missing", [])))
+def high_information_questions(model: Dict[str, Any], limit: int = 2, include_optional: bool = False) -> List[Dict[str, Any]]:
+    """按会改变架构/边界/风险的程度排序，最多返回少量问题。
+
+    设计已就绪（无 blocking_missing）且未显式请求 include_optional 时返回空列表；
+    仍需澄清时优先提阻塞问题，名额未满则补充高价值非阻塞缺口。
+    """
+    blocking = list(model.get("blocking_missing", model.get("missing", [])))
+    all_missing = list(model.get("missing", blocking))
+    if not blocking and not include_optional:
+        return []
+    blocking_set = set(blocking)
+    candidates = blocking_set | set(all_missing)
     priority = [
         "root_problem", "user_result", "recurring_job", "outputs", "boundaries", "router_contract",
-        "success_signals", "target_user", "inputs", "near_neighbors", "triggers",
+        "success_signals", "inputs", "near_neighbors", "triggers", "target_user",
     ]
+    cap = min(2, max(1, limit))
     result = []
     for key in priority:
-        if key in missing and key in QUESTION_BANK:
-            result.append({"field": key, "question": QUESTION_BANK[key], "why": "会改变 Skill 的职责或验证方式"})
-        if len(result) >= min(2, max(1, limit)):
+        if key in candidates and key in QUESTION_BANK:
+            is_blocking = key in blocking_set
+            result.append({
+                "field": key,
+                "question": QUESTION_BANK[key],
+                "why": "会改变 Skill 的职责或验证方式" if is_blocking else "有助于明确输入或触发边界",
+                "blocking": is_blocking,
+            })
+        if len(result) >= cap:
             break
     return result
 

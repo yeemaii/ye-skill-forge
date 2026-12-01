@@ -20,6 +20,14 @@ def case_status(case):
     return ("passed" if passed else "failed") if status is None and isinstance(passed, bool) else status
 
 
+def case_has_contradiction(case):
+    if "passed" not in case:
+        return False
+    passed = case.get("passed")
+    status = case_status(case)
+    return not isinstance(passed, bool) or passed != (status == "passed")
+
+
 def summarize_evidence(evidence):
     findings = []
     if not isinstance(evidence, dict):
@@ -65,12 +73,11 @@ def summarize_evidence(evidence):
             if not isinstance(case.get(key), str) or not case[key].strip():
                 issue("case-field", f"Case {index + 1} requires {key}")
         status = case_status(case)
-        passed = case.get("passed")
         if not isinstance(status, str) or status not in CASE_STATUSES:
             issue("case-status", f"Case {index + 1} requires passed, failed or not-run")
             continue
         counts[status] += 1
-        if "passed" in case and (not isinstance(passed, bool) or passed != (status == "passed")):
+        if case_has_contradiction(case):
             issue("case-status", f"Case {index + 1} has contradictory passed/status")
         required_field = "reason" if status == "not-run" else "observed"
         if not isinstance(case.get(required_field), str) or not case[required_field].strip():

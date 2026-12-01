@@ -19,7 +19,7 @@ Ye 用来把工作流、SOP、提示词、脚本或已有 skill 整理成可复�
 
 将仓库中的 `skills/ye-skill-forge/` 目录作为一个完整 skill 包安装到你的 agent skill 目录。包的运行时入口是 `SKILL.md`；不要只复制其中的一个文件。
 
-Ye 的核心方法不依赖特定 Agent 工具。默认只交付一份完整通用目录，不在开场要求选择应用包。目录可以包含 agents/openai.yaml 等平台增强文件，其原生策略只在对应宿主中生效。用户要求专门适配时先检查实际差异；需要转换才使用所选目标，无需转换则提供同一目录和安装说明，见 `methods/portability.md`。适配器提供根入口、必要元数据和安装计划，不安装、不启动子 Agent。只有读取能力时可做设计和审查；编辑与脚本能力分别决定能否修改文件、运行工程检查。缺少能力时报告相应验证缺口。
+Ye 的核心方法不依赖特定 Agent 工具。默认只交付一份完整通用目录，不在开场要求选择应用包。目录可以包含 agents/openai.yaml 等平台增强文件，其原生策略只在对应宿主中生效。用户要求专门适配时先检查实际差异；需要转换才使用所选目标，无需转换则提供同一目录和安装说明，见 `methods/delivery-and-governance.md`。适配器提供根入口、必要元数据和安装计划，不安装、不启动子 Agent。只有读取能力时可做设计和审查；编辑与脚本能力分别决定能否修改文件、运行工程检查。缺少能力时报告相应验证缺口。
 
 安装完成后，在 agent 对话中直接说明目标、输入材料和交付要求。例如：
 
@@ -53,7 +53,7 @@ python scripts/ye.py intent --idea "我想做一个能处理研究资料的 skil
 
 说明要重复执行的工作、目标用户、用户最终结果、输入、必要材料、工具、权限和边界。Ye 会先进行需求建模，再从已有做法和材料中提炼领域方法，选择合适模板，生成 `SKILL.md`、`manifest.json`、`agents/interface.yaml` 和基本评测。
 
-已有简报可保存为 JSON，运行 `intent --brief-file brief.json`，再用 `create --brief-file brief.json --require-ready` 生成。CLI 只提供骨架和已有真实触发样例，agent 继续完成具体领域流程和输出案例；省略准备度检查只能得到 draft。简报格式见 `skills/ye-skill-forge/methods/intent.md`。
+已有简报可保存为 JSON，运行 `intent --brief-file brief.json`，再用 `create --brief-file brief.json --require-ready` 生成。CLI 只提供骨架和已有真实触发样例，agent 继续完成具体领域流程和输出案例；省略准备度检查只能得到 draft。简报格式见 `skills/ye-skill-forge/methods/intake-and-guidance.md`。
 
 简报中的非空 `description` 会保留并传到入口和 manifest；缺失或空白时才自动生成。Agent 仍应审查其准确性。字段准备度不证明方法有效，用户提出的事实假设、拆分方式和流程仍需检查。复杂任务第一版应覆盖约定范围内的必要分支、工具和恢复逻辑；仅在明确接受原型时缩小范围。
 
@@ -67,19 +67,19 @@ python scripts/ye.py intent --idea "我想做一个能处理研究资料的 skil
 
 研究围绕具体设计问题，按相关性阅读真实入口和资源，并说明采用、调整和舍弃理由。它不强制 skills.sh、SkillsMP、排名或固定候选数，也不将研究设为创建门禁。必要的领域资料、事实核查和工具文档照常按任务需要读取。
 
-这是宿主 Agent 按 `methods/prior-art.md` 执行的对话流程，CLI 不自动搜索。来源无法访问时说明缺口，继续可以完成的工作，不编造研究结果。
+这是宿主 Agent 按 `methods/intake-and-guidance.md` 执行的对话流程，CLI 不自动搜索。来源无法访问时说明缺口，继续可以完成的工作，不编造研究结果。
 
 ### 审查
 
 提供已有 skill 的目录，让 Ye 读取入口文件、manifest、interface、脚本、评测样例和已有报告。审查结果会区分已观察事实、推断原因、待验证假设和阻塞项。
 
-同时沿具体请求检查决策矛盾、资源是否被加载、缺失输入和交接失败。每项发现说明请求、对应指令、错误行为和复现方式；CLI 的结构清单不替代语义审查。方法见 `methods/semantic-review.md`。
+同时沿具体请求检查决策矛盾、资源是否被加载、缺失输入、持久化产物膨胀和交接失败。每项发现说明请求、对应指令、错误行为和复现方式；CLI 的结构清单不替代语义审查。方法见 `methods/review-and-verification.md`。
 
 ### 改进与第一性原理精修
 
-说明反馈来源或待重构的局部段落及允许修改的范围。Ye 遵循 `methods/root-analysis.md` 的第一性原理三问（检查信息流顺序是否倒置、指令是否冲突或稀释、判断是否有明确分叉与缺值出口），优先通过调整步骤顺序、合并重复规则或删除干扰词解决问题，禁止叠加“注意/禁止”补丁或向目标 Skill 注入“仅供参考、注意局限性”等免责废话。
+说明反馈来源或待重构的局部段落及允许修改的范围。Ye 遵循 `methods/refinement-and-maintenance.md` 的第一性原理三问（检查信息流顺序是否倒置、指令是否冲突或稀释、判断是否有明确分叉与缺值出口），结合 `methods/domain-design.md` 的负面约束四维判别与删除反事实测试，优先通过调整步骤顺序、合并重复规则或删除干扰词解决问题，删净免责与防御性套话，并用原问题、样本外新输入、近邻边界和原成功行为核对。
 
-日常局部修改或重构直接原位改写目标文件并用原问题、近邻边界和原成功行为核对，无需启用 `evolve` 账本或串联读取多个方法文件。需要留存版本化提案、跨版本回放或受控回滚时再使用下方 `evolve` 命令。
+日常局部修改或重构直接原位改写目标文件，无需启用 `evolve` 账本或串联读取多个方法文件。需要留存版本化提案、跨版本回放或受控回滚时再使用下方 `evolve` 命令。
 
 ### 交付准备
 
@@ -154,7 +154,7 @@ python scripts/ye.py release-check <skill-dir> --package-dir dist
 
 上面的 compile 仅演示用户要求 Claude Code 适配且需要转换时的可选命令，不是创建或打包的必经步骤。默认直接使用源目录；需要 zip 时用 package 归档。只有明确要求多目标分发时才重复 --target。
 
-`review` 默认按 maturity_tier 选择 local、production 或 distribution，综合结果只保存 review.json 和 review.md；`--no-report` 不写文件。静态 checked 表示检查完成，不表示行为质量通过。发布预检始终使用 distribution，严格发布仍阻断行为证据缺口。完整选择依据见 `methods/lifecycle.md`。
+`review` 默认按 maturity_tier 选择 local、production 或 distribution，综合结果只保存 review.json 和 review.md；`--no-report` 不写文件。静态 checked 表示检查完成，不表示行为质量通过。发布预检始终使用 distribution，严格发布仍阻断行为证据缺口。完整选择依据见 `methods/delivery-and-governance.md`。
 
 案例入口使用 SKILL.example.md，以免安装时被当成正常 Skill。要验证案例，先执行 `python scripts/materialize_example.py note-cleanup --output-dir <new-directory>`，然后检查新目录。不要在 examples/ 源目录直接运行需要 SKILL.md 的命令。
 

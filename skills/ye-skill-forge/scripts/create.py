@@ -19,7 +19,7 @@ def default_skill_output(slug):
     base = Path.cwd().resolve()
     source_root = Path(__file__).resolve().parent.parent
     if base == source_root or source_root in base.parents:
-        base = source_root.parents[1]
+        base = source_root.parents[1] if len(source_root.parents) > 1 else source_root.parent
     return base / ".ye" / "skills" / slug
 
 
@@ -84,7 +84,8 @@ def collect_interactive_brief(display_name, slug):
     triggers = read_lines("用户自然表达示例（每行一个；空行结束）：")
     near_neighbors = read_lines("最像但不应触发的请求（每行一个；空行结束）：")
     success_signals = read_lines("可观察成功信号（每行一个；空行结束）：")
-    data.update({"root_problem": root_problem, "root_confirmed": bool(root_problem), "user_result": user_result, "reusable_method": reusable_method, "target_user": target_user, "trigger_examples": triggers, "near_neighbors": near_neighbors, "success_signals": success_signals})
+    combined_signals = list(dict.fromkeys([*success_signals, *quality_standards]))
+    data.update({"root_problem": root_problem, "root_confirmed": bool(root_problem), "user_result": user_result, "reusable_method": reusable_method, "target_user": target_user, "trigger_examples": triggers, "near_neighbors": near_neighbors, "success_signals": combined_signals})
     if template == "advanced":
         data["architecture"] = input("哪些独立组件足以说明需要 advanced 模板？").strip()
         data["agents"] = input("是否需要独立角色？如不需要，请说明原因。").strip()
@@ -95,16 +96,16 @@ def collect_interactive_brief(display_name, slug):
 
 
 def collect_argument_brief(args, slug):
-    return {
+    data = {
         "name": slug,
         "display_name": args.skill_name,
         "job": args.job.strip(),
         "template": args.template or "standard",
-        "input_description": args.input_description or "描述接受的输入及缺失字段。",
-        "output_format": args.output_format or "按契约返回简洁 Markdown。",
+        "input_description": args.input_description or "",
+        "output_format": args.output_format or "",
         "workflow_steps": args.workflow_step or [],
         "exclusions": args.exclude or [],
-        "quality_standards": "\n".join(f"- {item}" for item in args.quality_check) or "检查完整性、正确性和请求的格式。",
+        "quality_standards": "\n".join(f"- {item}" for item in args.quality_check) if args.quality_check else "",
         "root_problem": args.root_problem or "",
         "user_result": args.user_result or "",
         "reusable_method": args.reusable_method or "",
@@ -115,19 +116,21 @@ def collect_argument_brief(args, slug):
         "target_user": args.target_user or "",
         "trigger_examples": args.trigger,
         "near_neighbors": args.near_neighbor,
-        "success_signals": args.success_signal,
+        "success_signals": list(dict.fromkeys([*args.success_signal, *args.quality_check])),
         "author": args.author,
         "architecture": args.architecture or "",
         "agents": args.agents or "",
         "configuration": args.configuration or "无用户可选配置。",
     }
+    return data
 
 
 def build_description(data):
     def joined(value):
         if isinstance(value, str):
             value = [value]
-        return "; ".join(str(item).strip() for item in (value or []) if str(item).strip())
+        cleaned = [re.sub(r"^\s*[-*]\s+", "", str(item).strip()).strip() for item in (value or []) if str(item).strip()]
+        return "; ".join(item for item in cleaned if item)
 
     boundaries = joined(data.get("boundaries") or data.get("exclusions", []))
     near_neighbors = joined(data.get("near_neighbors", []))
@@ -142,9 +145,9 @@ def build_description(data):
 def create_package(skill_data, output_dir):
     skill_data = dict(skill_data)
     for source, destination in (("recurring_job", "job"), ("inputs", "input_description"), ("outputs", "output_format"), ("boundaries", "exclusions"), ("triggers", "trigger_examples")):
-        if skill_data.get(source):
+        if skill_data.get(source) and not skill_data.get(destination):
             value = skill_data[source]
-            skill_data[destination] = "\n".join(str(item) for item in value) if isinstance(value, list) and destination in {"input_description", "output_format"} else value
+            skill_data[destination] = "；".join(str(item).strip() for item in value if str(item).strip()) if isinstance(value, list) and destination in {"input_description", "output_format"} else value
     skill_data.setdefault("template", "standard")
     if not str(skill_data.get("job", "")).strip():
         raise ValueError("skill 的重复任务不能为空。")
@@ -207,18 +210,23 @@ def create_package(skill_data, output_dir):
         if intent["triggers"] and negatives
         else None
     )
+
+    def _validate_staging(staging_dir):
+        staged_findings = validate_skill(staging_dir)
+        staged_errors = [item for item in staged_findings if item["severity"] == "error"]
+        if staged_errors:
+            detail = "; ".join(item["message"] for item in staged_errors)
+            raise ValueError(f"Generated package failed validation: {detail}")
+
     paths = save_skill(
         content,
         generate_manifest(skill_data),
         output_path,
         interface=generate_interface(skill_data),
         trigger_cases=trigger_cases,
+        validator=_validate_staging,
     )
     findings = validate_skill(output_path)
-    errors = [item for item in findings if item["severity"] == "error"]
-    if errors:
-        detail = "; ".join(item["message"] for item in errors)
-        raise ValueError(f"Generated package failed validation: {detail}")
     return paths, findings
 
 
@@ -249,7 +257,7 @@ def main():
     parser.add_argument("--architecture", help="Required for the advanced template")
     parser.add_argument("--agents", help="Required for the advanced template; state roles or why delegation is not used")
     parser.add_argument("--configuration", help="User choices that materially change behavior")
-    parser.add_argument("--author", default="Unspecified")
+    parser.add_argument("--author", default="Ye")
     args = parser.parse_args()
 
     try:
@@ -263,14 +271,13 @@ def main():
             brief["author"] = args.author
         output_dir = args.output or default_skill_output(slug)
         paths, findings = create_package(brief, output_dir)
-    except (FileExistsError, FileNotFoundError, ValueError) as exc:
+    except (OSError, ValueError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 2
 
     print("Skill package created and structurally validated:")
     for path in paths:
         print(f"- {path}")
-    print(f"- {Path(paths[0]).parent / 'agents' / 'interface.yaml'}")
     for finding in findings:
         if finding["severity"] == "warning":
             print(f"[WARNING] {finding['message']}")

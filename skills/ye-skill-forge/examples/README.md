@@ -20,4 +20,4 @@ python scripts/ye.py review <new-directory> --no-report
 
 研究包同样先 materialize，再运行 package-validate、route-eval、handoff-check 或 review。编译/打包测试使用临时目录中的副本。临时目录放在 Skill 搜索根之外；准备正式使用时再按已有安装授权放到目标目录。
 
-真实效果验证按 [两层验证方法](../methods/behavior-testing.md) 执行；跨任务比较计划见 [generation-suite.json](../evals/generation-suite.json)。没有新会话或独立执行条件时保留缺口，不将测试计划和作者自评包装成效果提升。
+真实效果验证按 [语义审查与行为验证方法](../methods/review-and-verification.md) 执行；跨任务比较计划见 [generation-suite.json](../evals/generation-suite.json)。没有新会话或独立执行条件时保留缺口，不将测试计划和作者自评包装成效果提升。

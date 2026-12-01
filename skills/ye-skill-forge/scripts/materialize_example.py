@@ -13,7 +13,8 @@ from core.package import local_path, package_children
 from core.skill_utils import is_within
 
 
-EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
+ENGINE_ROOT = Path(__file__).resolve().parents[1]
+EXAMPLES = ENGINE_ROOT / "examples"
 
 
 def materialize_example(name, output_dir):
@@ -21,8 +22,8 @@ def materialize_example(name, output_dir):
     if source.parent != EXAMPLES.resolve() or not source.is_dir():
         raise ValueError("Choose a direct example directory under examples/")
     output = Path(output_dir).expanduser().resolve()
-    if is_within(output, EXAMPLES):
-        raise ValueError("Materialize outside examples/ so examples stay inactive")
+    if is_within(output, ENGINE_ROOT):
+        raise ValueError("Materialize outside ye-skill-forge source directory so examples stay inactive and isolated")
     if output.exists():
         raise FileExistsError(f"Output already exists: {output}")
     files = list(iter_source_files(source))

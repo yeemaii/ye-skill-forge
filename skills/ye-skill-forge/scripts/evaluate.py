@@ -16,10 +16,10 @@ from core.skill_utils import load_skill, validate_skill
 
 
 RUBRIC = (
-    ("workflow", re.compile(r"(?im)^#{1,6} .*?(workflow|工作流|流程|步骤|生命周期)"), "Add a concise, ordered workflow."),
-    ("input-output", re.compile(r"(?im)^#{1,6} .*?(input|output|输入|输出|交付)"), "Define accepted inputs and the required output."),
-    ("boundaries", re.compile(r"(?im)^#{1,6} .*?(boundar|scope|exclusion|边界|范围|非目标|门禁)"), "State nearby requests that should remain out of scope."),
-    ("verification", re.compile(r"(?im)^#{1,6} .*?(quality|verif|validation|check|质量|验证|检查|证据)"), "Describe observable quality checks and recovery steps."),
+    ("workflow", re.compile(r"(?im)^#{1,6} .*?(workflow|工作流|流程|步骤|生命周期|做法|执行|方法|处理|工作模式|工作方式|创建)"), "Add a concise, ordered workflow."),
+    ("input-output", re.compile(r"(?im)^#{1,6} .*?(input|output|输入|输出|交付|契约|产物|格式|材料)"), "Define accepted inputs and the required output."),
+    ("boundaries", re.compile(r"(?im)^#{1,6} .*?(boundar|scope|exclusion|边界|范围|非目标|门禁|适用|限制|触发|不适用)"), "State nearby requests that should remain out of scope."),
+    ("verification", re.compile(r"(?im)^#{1,6} .*?(quality|verif|validation|check|done|success|质量|验证|检查|证据|完成标准|完成条件|验收|核对|成功)"), "Describe observable quality checks and recovery steps."),
 )
 
 
@@ -82,7 +82,7 @@ def main():
     report = evaluate_skill(args.skill_path)
 
     if args.json:
-        print(json.dumps(report, ensure_ascii=True, indent=2))
+        print(json.dumps(report, ensure_ascii=False, indent=2))
     else:
         print(f"Static skill review: {report['path']}")
         for finding in report["structural_findings"]:

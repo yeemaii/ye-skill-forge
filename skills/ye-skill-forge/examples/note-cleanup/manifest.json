@@ -6,7 +6,6 @@
   "updated_at": "2026-10-02",
   "status": "active",
   "maturity_tier": "scaffold",
-  "lifecycle_stage": "example",
   "review_cadence": "as-needed",
   "license": "MIT",
   "target_format": "agent-skills-compatible"

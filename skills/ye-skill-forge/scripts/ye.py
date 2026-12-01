@@ -7,6 +7,8 @@ import sys
 import zipfile
 from pathlib import Path
 
+import yaml
+
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
@@ -46,7 +48,7 @@ def default_skill_output(slug):
     """Choose the project-local runtime root without writing into Ye itself."""
     base = Path.cwd().resolve()
     if base == ROOT or ROOT in base.parents:
-        base = ROOT.parents[1]
+        base = ROOT.parents[1] if len(ROOT.parents) > 1 else ROOT.parent
     return base / ".ye" / "skills" / slug
 
 
@@ -87,30 +89,39 @@ def command_create(args):
             data["author"] = args.author
         else:
             data.setdefault("author", "Ye")
-        for key, value in (
-            ("job", args.job),
-            ("input_description", args.input_description),
-            ("output_format", args.output_format),
-            ("workflow_steps", args.workflow_step),
-            ("exclusions", args.exclude),
-            ("architecture", args.architecture),
-            ("agents", args.agents),
-            ("configuration", args.configuration),
-            ("root_problem", args.root_problem),
-            ("user_result", args.user_result),
-            ("reusable_method", args.reusable_method),
-            ("materials", args.material),
-            ("tools", args.tool),
-            ("permissions", args.permission),
-            ("target_user", args.target_user),
-            ("trigger_examples", args.trigger),
-            ("near_neighbors", args.near_neighbor),
-            ("success_signals", args.success_signal),
+        for key, value, brief_alias in (
+            ("job", args.job, "recurring_job"),
+            ("input_description", args.input_description, "inputs"),
+            ("output_format", args.output_format, "outputs"),
+            ("workflow_steps", args.workflow_step, None),
+            ("exclusions", args.exclude, "boundaries"),
+            ("architecture", args.architecture, None),
+            ("agents", args.agents, None),
+            ("configuration", args.configuration, None),
+            ("root_problem", args.root_problem, None),
+            ("user_result", args.user_result, None),
+            ("reusable_method", args.reusable_method, None),
+            ("materials", args.material, None),
+            ("tools", args.tool, None),
+            ("permissions", args.permission, None),
+            ("target_user", args.target_user, None),
+            ("trigger_examples", args.trigger, "triggers"),
+            ("near_neighbors", args.near_neighbor, None),
+            ("success_signals", args.success_signal, None),
         ):
             if value:
                 data[key] = value
+                if brief_alias:
+                    if brief_alias in {"inputs", "outputs"}:
+                        data.pop(brief_alias, None)
+                    else:
+                        data[brief_alias] = value
         if args.quality_check:
             data["quality_standards"] = "\n".join(f"- {item}" for item in args.quality_check)
+            if args.success_signal:
+                data["success_signals"] = list(dict.fromkeys([*args.success_signal, *args.quality_check]))
+            else:
+                data["success_signals"] = list(args.quality_check)
         if args.root_confirmed:
             data["root_confirmed"] = True
         else:
@@ -197,7 +208,15 @@ def command_compile(args):
 def command_package(args):
     try:
         output_dir = Path(args.output_dir).expanduser() if args.output_dir else None
-        return emit(package_skill(args.skill_dir, output_dir, args.zip))
+        return emit(
+            package_skill(
+                args.skill_dir,
+                output_dir,
+                args.zip,
+                validate_structure=not getattr(args, "allow_invalid", False),
+                include_tests=getattr(args, "include_tests", False),
+            )
+        )
     except (ValueError, OSError, zipfile.BadZipFile) as exc:
         return emit({"ok": False, "error": str(exc)})
 
@@ -285,21 +304,34 @@ def command_review(args, quiet=False):
 
 
 def command_release(args):
-    review_code = command_review(argparse.Namespace(skill_dir=args.skill_dir, profile="distribution"), quiet=True)
-    review = read_json(Path(args.skill_dir) / "reports" / "review.json", {}) or {}
+    try:
+        review = review_skill(args.skill_dir, profile="distribution", persist=True)
+        review_code = 0 if review.get("ok") else 2
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        review = {"ok": False, "error": str(exc)}
+        review_code = 2
     manifest = package_manifest(args.skill_dir)
     strict = args.strict or manifest.get("maturity_tier") in {"library", "governed"}
+    review_ready = review_code == 0 and (not strict or not review.get("warnings"))
     package = None
     install = None
     try:
-        if args.package_dir:
+        if args.package_dir and review_ready:
             package_dir = Path(args.package_dir).expanduser()
-            package = package_skill(args.skill_dir, package_dir, True)
+            package = package_skill(args.skill_dir, package_dir, True, validate_structure=True)
             install = install_simulate(args.skill_dir, package["archive"])
     except (ValueError, OSError, zipfile.BadZipFile) as exc:
         return emit({"ok": False, "error": str(exc), "review": review})
-    review_ready = review_code == 0 and (not strict or not review.get("warnings"))
-    result = {"ok": review_ready and (not args.package_dir or (package and package.get("ok") and install and install.get("ok"))), "review_exit": review_code, "strict": strict, "warnings_block_release": strict, "review": review, "package": package, "install": install, "evidence_status": "release-preflight"}
+    result = {
+        "ok": review_ready and (not args.package_dir or (package and package.get("ok") and install and install.get("ok"))),
+        "review_exit": review_code,
+        "strict": strict,
+        "warnings_block_release": strict,
+        "review": review,
+        "package": package,
+        "install": install,
+        "evidence_status": "release-preflight",
+    }
     write_report(args.skill_dir, "release_check", result, "发布预检")
     return emit(result)
 
@@ -389,7 +421,9 @@ def build_parser():
 
     package_parser = skill_parser("package", "生成安全 zip 归档")
     package_parser.add_argument("--output-dir", default=None)
-    package_parser.add_argument("--zip", action="store_true", default=True)
+    package_parser.add_argument("--zip", action=argparse.BooleanOptionalAction, default=True, help="是否生成 zip 归档（可用 --no-zip 关闭）")
+    package_parser.add_argument("--include-tests", action="store_true", help="将 tests/ 一并纳入分发归档")
+    package_parser.add_argument("--allow-invalid", action="store_true", help="跳过打包前结构校验")
     package_parser.set_defaults(func=command_package)
 
     install_parser = skill_parser("install-simulate", "在临时目录解压并验证归档")
@@ -448,7 +482,14 @@ def build_parser():
     return parser
 
 
-if __name__ == "__main__":
+def main(argv=None):
     configure_console()
-    parsed = build_parser().parse_args()
-    raise SystemExit(parsed.func(parsed))
+    parsed = build_parser().parse_args(argv)
+    try:
+        return parsed.func(parsed)
+    except (ValueError, OSError, zipfile.BadZipFile, SyntaxError, yaml.YAMLError) as exc:
+        return emit({"ok": False, "error": str(exc)})
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

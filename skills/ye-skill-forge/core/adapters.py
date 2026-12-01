@@ -20,9 +20,32 @@ def _read_yaml_object(path):
         return {}
     try:
         value = yaml.safe_load(path.read_text(encoding="utf-8-sig"))
-    except yaml.YAMLError as exc:
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
         raise ValueError(f"Invalid YAML metadata: {path}") from exc
     return value if isinstance(value, dict) else {}
+
+
+def _display_width(text):
+    return sum(
+        2
+        if "\u4e00" <= ch <= "\u9fff"
+        or "\u3000" <= ch <= "\u303f"
+        or "\uff00" <= ch <= "\uffef"
+        else 1
+        for ch in text
+    )
+
+
+def _normalize_short_description(short, fallback_description, name):
+    text = " ".join(str(short or "").split()).strip()
+    fallback = " ".join(str(fallback_description or "").split()).strip()
+    if _display_width(text) < 20 and _display_width(fallback) >= 20:
+        text = fallback
+    elif _display_width(text) < 20:
+        detail = text or fallback
+        candidate = f"{name}: {detail}" if detail else name
+        text = candidate if _display_width(candidate) >= 20 else (f"Reusable Skill for {name}: {detail}" if detail else f"Reusable Skill for {name}")
+    return text[:64].strip()
 
 
 def _relocate_asset(value, source_root, package_root):
@@ -102,20 +125,21 @@ def adapt_target(root, target):
         if not isinstance(interface, dict):
             interface = {
                 "display_name": name,
-                "short_description": metadata["description"][:64],
+                "short_description": metadata["description"],
                 "default_prompt": f"Use ${name} to complete the requested task.",
             }
         else:
             interface = dict(interface)
-            interface["short_description"] = str(interface.get("short_description") or metadata["description"])[:64]
             if not re.search(r"\$" + re.escape(name) + r"(?![a-z0-9-])", str(interface.get("default_prompt", ""))):
                 interface["default_prompt"] = f"Use ${name} to complete the requested task."
-        short = str(interface.get("short_description") or metadata["description"])
-        if len(short.encode("utf-8")) < 25:
-            short = f"Reusable Skill for {name}: {short}"
+        short = _normalize_short_description(
+            interface.get("short_description"),
+            metadata["description"],
+            name,
+        )
         native_interface = {
             "display_name": str(interface.get("display_name") or name),
-            "short_description": short[:64],
+            "short_description": short,
             "default_prompt": str(interface["default_prompt"]),
         }
         native_output = dict(native_source)

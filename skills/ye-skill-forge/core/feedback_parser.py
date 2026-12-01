@@ -95,6 +95,40 @@ class FeedbackParser:
         suggestions = self._extract_suggestions(content)
         self.feedback["suggestions"].extend(suggestions)
 
+    _SECTION_LABELS = (
+        r"(?:问题|bug|错误|issue|problem|"
+        r"好的|保留|正确|优点|good|keep|correct|"
+        r"建议|希望|应该|可以改成|改进|suggestion)"
+    )
+    _DIALOGUE_LABELS = r"(?:user|用户|agent|助手|ai|输入|输出|期望|实际|input|output|expected|actual)"
+    _POSITIVE_IDIOM_RE = re.compile(
+        r"(?:"
+        r"没有(?:任何)?(?:问题|错误|报错|异常|故障|缺陷|遗漏|漏掉|必要|毛病)"
+        r"|无(?:任何)?(?:问题|报错|错误|遗漏)"
+        r"|不太(?:慢|长|啰嗦|差|乱|多|短)"
+        r"|太(?:好了?|棒|赞|强|快|准|实用|方便|稳定|满意|喜欢|感谢|清晰|简洁|准确)"
+        r"|\b(?:not\s+too|nothing\s+missing|no\s+missing|without\s+missing|no\s+(?:issues?|problems?|errors?|bugs?))\b"
+        r"|\btoo\s+(?:good|great|fast|nice|clean|helpful|clear)\b"
+        r")",
+        re.IGNORECASE,
+    )
+
+    def _split_labeled_segments(self, content):
+        segments = []
+        split_re = re.compile(
+            rf"(?:(?<=[。！？.!?，,;；])\s*(?={self._SECTION_LABELS}[:：])"
+            rf"|(?<=[。！？.!?;；])\s*(?={self._DIALOGUE_LABELS}[:：])"
+            rf"|(?<![:：\s])\s+(?={self._SECTION_LABELS}[:：]))",
+            re.IGNORECASE,
+        )
+        for raw_line in content.splitlines():
+            parts = split_re.split(raw_line)
+            for part in parts:
+                cleaned = re.sub(r"^\s*[-*]\s*", "", part).strip()
+                if cleaned:
+                    segments.append(cleaned)
+        return segments
+
     def _extract_issues(self, content):
         """
         提取问题描述
@@ -107,70 +141,105 @@ class FeedbackParser:
         - "缺少"、"missing"
         """
         issues = []
-        label_pattern = r"(?:问题|bug|错误|issue|problem|好的|保留|正确|优点|good|keep|correct|建议|希望|应该|可以改成|改进|suggestion)"
         explicit_pattern = re.compile(r"^(?:问题|bug|错误|issue|problem)[:：]\s*(.+)$", re.IGNORECASE)
-        non_issue_label = re.compile(r"^(?:好的|保留|正确|优点|good|keep|correct|建议|希望|应该|可以改成|改进|suggestion)[:：]", re.IGNORECASE)
-        broad_pattern = re.compile(r"(?:不应该|太|缺少|没有|too\b|missing\b|shouldn't\b)", re.IGNORECASE)
-        positive_guard = re.compile(r"(?:没有任何?(?:问题|错误|报错|异常|故障|缺陷)|无任何?(?:问题|报错)|太(?:好了?|棒|赞|强|快|准|实用|方便|稳定|满意|喜欢|感谢))", re.IGNORECASE)
+        non_issue_label = re.compile(
+            r"^(?:好的|保留|正确|优点|good|keep|correct|"
+            r"建议|希望|应该|可以改成|改进|suggestion|"
+            r"user|用户|agent|助手|ai|输入|输出|期望|实际|input|output|expected|actual)[:：]",
+            re.IGNORECASE,
+        )
+        broad_pattern = re.compile(r"(?:不应该|太|缺少|没有|\btoo\b|\bmissing\b|\bshouldn't\b|\bshould\s+not\b)", re.IGNORECASE)
 
-        for raw_line in content.splitlines():
-            segments = re.split(rf"(?:(?<=[。！？.!?])\s*|\s+)(?={label_pattern}[:：])", raw_line)
-            for segment in segments:
-                line = re.sub(r"^\s*[-*]\s*", "", segment).strip()
-                explicit = explicit_pattern.match(line)
-                if explicit:
-                    description = explicit.group(1).strip()
-                    original_type = "explicit"
-                elif not non_issue_label.match(line) and broad_pattern.search(line) and not positive_guard.search(line):
-                    description = line
-                    original_type = "inferred"
-                else:
+        for line in self._split_labeled_segments(content):
+            explicit = explicit_pattern.match(line)
+            if explicit:
+                description = explicit.group(1).strip().rstrip("。！？.!?，,;；").strip()
+                original_type = "explicit"
+            elif not non_issue_label.match(line):
+                matched_clauses = []
+                for clause in re.split(r"[，,;；。！？.!?]+", line):
+                    clause = clause.strip()
+                    if not clause:
+                        continue
+                    masked = self._POSITIVE_IDIOM_RE.sub("", clause)
+                    if broad_pattern.search(masked):
+                        matched_clauses.append(clause)
+                if not matched_clauses:
                     continue
+                description = line.rstrip("。！？.!?，,;；").strip() if len(matched_clauses) > 1 else matched_clauses[0]
+                original_type = "inferred"
+            else:
+                continue
 
-                if len(description) > 3:
-                    issues.append({
-                        "description": description,
-                        "type": self._classify_issue_type(description),
-                        "source": "user_feedback",
-                        "original_type": original_type,
-                    })
+            if len(description) > 3:
+                issues.append({
+                    "description": description,
+                    "type": self._classify_issue_type(description),
+                    "source": "user_feedback",
+                    "original_type": original_type,
+                })
 
         return issues
 
     def _classify_issue_type(self, description):
         """
-        自动分类问题类型
+        自动分类问题类型（优先识别触发、边界与性能，再识别输出与缺失功能）
         """
         desc_lower = description.lower()
 
-        # 输出相关
-        if any(word in desc_lower for word in ["输出", "结果", "报告", "格式"]):
-            if any(word in desc_lower for word in ["太长", "啰嗦", "太多", "冗余"]):
-                return "output_too_verbose"
-            elif any(word in desc_lower for word in ["太短", "不够", "太简单"]):
-                return "output_too_brief"
-            else:
-                return "output_format"
-
-        # 功能相关
-        if any(word in desc_lower for word in ["没有", "缺少", "不支持", "希望有", "需要"]):
-            return "missing_feature"
-
-        # 触发相关
-        if any(word in desc_lower for word in ["触发", "不该", "误", "没反应", "没触发"]):
-            if any(word in desc_lower for word in ["不该", "误触发", "错误地"]):
+        # 触发相关（优先于“没有/缺少”等泛词）
+        if any(word in desc_lower for word in (
+            "触发", "没反应", "误触", "路由", "trigger", "false positive", "false negative",
+            "shouldn't activate", "wrongly activated", "wrongly routed", "misrouted",
+            "misroute", "wrong route", "route to", "routed to", "routing",
+        )) or ("不该" in desc_lower and any(word in desc_lower for word in ("触发", "调用", "激活", "启动", "响应", "运行", "路由"))):
+            if any(word in desc_lower for word in (
+                "不该", "不应该", "误触发", "误触", "错误地", "false positive",
+                "shouldn't", "should not", "wrongly", "over-trigger", "unintended",
+            )):
                 return "trigger_false_positive"
-            elif any(word in desc_lower for word in ["没反应", "没触发", "不工作"]):
+            if any(word in desc_lower for word in (
+                "没反应", "没触发", "没有触发", "未触发", "漏触发", "不工作",
+                "false negative", "didn't trigger", "did not trigger", "not trigger", "missed", "under-trigger",
+            )):
                 return "trigger_false_negative"
             return "trigger_accuracy"
 
+        # 边界相关
+        if any(word in desc_lower for word in (
+            "不清楚", "搞混", "什么时候用", "边界", "范围不清",
+            "boundary", "scope", "ambiguous", "confused", "out of scope", "out-of-scope",
+        )):
+            return "boundary_unclear"
+
         # 性能相关
-        if any(word in desc_lower for word in ["太慢", "卡", "时间长", "性能"]):
+        if any(word in desc_lower for word in (
+            "太慢", "卡顿", "时间长", "性能", "slow", "latency", "timeout", "performance",
+        )):
             return "performance"
 
-        # 边界相关
-        if any(word in desc_lower for word in ["不清楚", "搞混", "什么时候用", "边界"]):
-            return "boundary_unclear"
+        # 输出相关
+        if any(word in desc_lower for word in (
+            "输出", "结果", "报告", "格式", "啰嗦", "太长", "太短", "冗余",
+            "output", "result", "report", "format", "response", "verbose",
+            "wordy", "too long", "too brief", "too short", "redundant",
+        )):
+            if any(word in desc_lower for word in (
+                "太长", "啰嗦", "太多", "冗余", "verbose", "wordy", "too long", "redundant", "bloated",
+            )):
+                return "output_too_verbose"
+            if any(word in desc_lower for word in (
+                "太短", "不够", "太简单", "too short", "too brief", "too terse",
+            )):
+                return "output_too_brief"
+            return "output_format"
+
+        # 功能相关
+        if any(word in desc_lower for word in (
+            "没有", "缺少", "不支持", "希望有", "需要",
+            "missing", "lack", "unsupported", "doesn't support", "does not support",
+        )):
+            return "missing_feature"
 
         return "general"
 
@@ -181,12 +250,17 @@ class FeedbackParser:
         识别模式：
         - "案例"、"Example"
         - "我说...结果..."
-        - "输入...输出..."
+        - "输入...输出..." / "Input:...Output:..."
         - "User:...Agent:..."
         """
         examples = []
 
-        stop_labels = r"(?:User|用户|输入|问题|bug|错误|issue|problem|好的|保留|正确|优点|good|keep|correct|建议|希望|应该|可以改成|改进|suggestion)[:：]"
+        stop_labels = (
+            r"(?:User|用户|输入|Input|期望|Expected|实际|Actual|"
+            r"问题|bug|错误|issue|problem|"
+            r"好的|保留|正确|优点|good|keep|correct|"
+            r"建议|希望|应该|可以改成|改进|suggestion)[:：]"
+        )
         # 对话格式
         conversation_pattern = rf"(?:User|用户)[:：]\s*(.+?)\s*(?:Agent|助手|AI)[:：]\s*(.+?)(?={stop_labels}|$)"
         matches = re.findall(conversation_pattern, content, re.DOTALL | re.IGNORECASE)
@@ -198,8 +272,8 @@ class FeedbackParser:
             })
 
         # 输入输出格式
-        io_pattern = rf"输入[:：]\s*(.+?)\s*输出[:：]\s*(.+?)(?={stop_labels}|$)"
-        matches = re.findall(io_pattern, content, re.DOTALL)
+        io_pattern = rf"(?:输入|Input)[:：]\s*(.+?)\s*(?:输出|Output)[:：]\s*(.+?)(?={stop_labels}|$)"
+        matches = re.findall(io_pattern, content, re.DOTALL | re.IGNORECASE)
         for input_text, output_text in matches:
             examples.append({
                 "type": "input_output",
@@ -208,8 +282,8 @@ class FeedbackParser:
             })
 
         # 期望格式
-        expect_pattern = rf"期望[:：]\s*(.+?)(?=实际|{stop_labels}|$)"
-        matches = re.findall(expect_pattern, content, re.DOTALL)
+        expect_pattern = rf"(?:期望|Expected)[:：]\s*(.+?)(?={stop_labels}|$)"
+        matches = re.findall(expect_pattern, content, re.DOTALL | re.IGNORECASE)
         for expected in matches:
             examples.append({
                 "type": "expectation",
@@ -228,25 +302,14 @@ class FeedbackParser:
         - "正确"、"correct"
         """
         good = []
-
-        patterns = [
-            r"好的[:：]\s*(.+)",
-            r"保留[:：]\s*(.+)",
-            r"正确[:：]\s*(.+)",
-            r"优点[:：]\s*(.+)",
-            r"good[:：]\s*(.+)",
-            r"keep[:：]\s*(.+)",
-            r"correct[:：]\s*(.+)",
-        ]
-
-        for pattern in patterns:
-            matches = re.findall(pattern, content, re.IGNORECASE | re.MULTILINE)
-            for match in matches:
-                text = match.strip() if isinstance(match, str) else match[0].strip()
-                text = text.rstrip("。！？.!?").strip()
-                if text and len(text) > 3:
-                    good.append(text)
-
+        pattern = re.compile(r"^(?:好的|保留|正确|优点|good|keep|correct)[:：]\s*(.+)$", re.IGNORECASE)
+        for segment in self._split_labeled_segments(content):
+            match = pattern.match(segment)
+            if not match:
+                continue
+            text = match.group(1).strip().rstrip("。！？.!?，,;；").strip()
+            if text and len(text) > 3:
+                good.append(text)
         return good
 
     def _extract_suggestions(self, content):
@@ -260,23 +323,14 @@ class FeedbackParser:
         - "可以改成"、"could be"
         """
         suggestions = []
-
-        patterns = [
-            r"建议[:：]\s*(.+)",
-            r"希望[:：]\s*(.+)",
-            r"应该[:：]\s*(.+)",
-            r"可以改成[:：]\s*(.+)",
-            r"改进[:：]\s*(.+)",
-            r"suggestion[:：]\s*(.+)",
-        ]
-
-        for pattern in patterns:
-            matches = re.findall(pattern, content, re.IGNORECASE | re.MULTILINE)
-            for match in matches:
-                text = match.strip() if isinstance(match, str) else match[0].strip()
-                if text and len(text) > 3:
-                    suggestions.append(text)
-
+        pattern = re.compile(r"^(?:建议|希望|应该|可以改成|改进|suggestion)[:：]\s*(.+)$", re.IGNORECASE)
+        for segment in self._split_labeled_segments(content):
+            match = pattern.match(segment)
+            if not match:
+                continue
+            text = match.group(1).strip().rstrip("。！？.!?，,;；").strip()
+            if text and len(text) > 3:
+                suggestions.append(text)
         return suggestions
 
     def summarize(self):

@@ -8,23 +8,57 @@ import yaml
 
 
 NAME_PATTERN = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+MATURITY_TIERS = {"scaffold", "production", "library", "governed"}
 FRONTMATTER_PATTERN = re.compile(
     r"\A---[ \t]*\r?\n(?P<yaml>.*?)\r?\n---[ \t]*(?:\r?\n|\Z)",
     re.DOTALL,
 )
-PLACEHOLDER_PATTERN = re.compile(
-    r"\{(?:skill_name|job_description|workflow_steps|input_description|"
-    r"output_format(?:_example)?|output_example|exclusions|quality_standards|"
-    r"references|architecture_description|agent_definitions|"
-    r"configuration_options|root_problem|target_user|trigger_examples|"
-    r"near_neighbors|success_signals|composition_contract)\}"
+TEMPLATE_PLACEHOLDERS = (
+    "skill_name",
+    "job_description",
+    "workflow_steps",
+    "input_description",
+    "output_format",
+    "output_format_example",
+    "output_example",
+    "exclusions",
+    "quality_standards",
+    "references",
+    "architecture_description",
+    "agent_definitions",
+    "configuration_options",
+    "root_problem",
+    "target_user",
+    "user_result",
+    "reusable_method",
+    "materials",
+    "tools",
+    "permissions",
+    "trigger_examples",
+    "near_neighbors",
+    "success_signals",
+    "composition_contract",
 )
+PLACEHOLDER_PATTERN = re.compile(r"\{(?:" + "|".join(TEMPLATE_PLACEHOLDERS) + r")\}")
 SCAFFOLD_MARKERS = (
     "待作者明确",
     "待从真实材料",
     "有代表性的输出示例。",
     "只在引用能解决真实歧义时加入。",
 )
+
+
+def estimate_tokens(text):
+    """Estimate BPE token count for mixed CJK and ASCII/Latin text."""
+    cjk = sum(
+        1
+        for ch in text
+        if "\u4e00" <= ch <= "\u9fff"
+        or "\u3000" <= ch <= "\u303f"
+        or "\uff00" <= ch <= "\uffef"
+    )
+    other = len(text) - cjk
+    return max(1, int(cjk * 1.2 + other / 4))
 
 
 def resolve_skill_dir(skill_path):
@@ -86,7 +120,7 @@ def validate_skill(skill_path):
     if scaffold_hits:
         add("warning", "scaffold-content", "Generated scaffold still contains generic guidance; replace it with the target domain method before calling the Skill complete.")
 
-    estimated_tokens = max(1, len(skill_file.read_text(encoding="utf-8-sig")) // 4)
+    estimated_tokens = estimate_tokens(skill_file.read_text(encoding="utf-8-sig"))
     if estimated_tokens > 6000:
         add("warning", "large-entrypoint", f"SKILL.md is about {estimated_tokens} tokens; move deferred detail into references.")
 
@@ -94,33 +128,36 @@ def validate_skill(skill_path):
     if manifest_file.exists():
         try:
             manifest = json.loads(manifest_file.read_text(encoding="utf-8-sig"))
-        except (OSError, json.JSONDecodeError) as exc:
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
             add("error", "manifest-json", f"manifest.json is not valid JSON: {exc}")
         else:
             if not isinstance(manifest, dict):
                 add("error", "manifest-shape", "manifest.json must contain a JSON object.")
-            elif name and manifest.get("name") != name:
-                add("error", "manifest-name", "manifest.json name must match SKILL.md frontmatter.")
-            elif not manifest.get("version"):
-                add("warning", "manifest-version", "manifest.json has no version.")
-            if isinstance(manifest, dict) and "design" in manifest:
-                design = manifest["design"]
-                if not isinstance(design, dict):
-                    add("error", "design-shape", "manifest.design must be an object.")
-                else:
-                    if design.get("root_confirmed") is not True:
-                        add("warning", "intent-unconfirmed", "Root problem is provisional; this is an authoring scaffold, not a confirmed design.")
-                    for field in ("root_problem", "user_result", "triggers", "near_neighbors", "success_signals"):
-                        if not design.get(field):
-                            add("warning", "design-missing", f"manifest.design.{field} lacks concrete design evidence.")
-            if isinstance(manifest, dict) and "package_type" in manifest and manifest.get("package_type") not in {"skill-package", "skill-family"}:
-                add("error", "package-type", "manifest.json package_type must be skill-package or skill-family.")
+            else:
+                if name and manifest.get("name") != name:
+                    add("error", "manifest-name", "manifest.json name must match SKILL.md frontmatter.")
+                if not manifest.get("version"):
+                    add("warning", "manifest-version", "manifest.json has no version.")
+                if "maturity_tier" in manifest and manifest.get("maturity_tier") not in MATURITY_TIERS:
+                    add("error", "manifest-maturity-tier", f"manifest.json maturity_tier must be one of: {', '.join(sorted(MATURITY_TIERS))}.")
+                if "design" in manifest:
+                    design = manifest["design"]
+                    if not isinstance(design, dict):
+                        add("error", "design-shape", "manifest.design must be an object.")
+                    else:
+                        if design.get("root_confirmed") is not True:
+                            add("warning", "intent-unconfirmed", "Root problem is provisional; this is an authoring scaffold, not a confirmed design.")
+                        for field in ("root_problem", "user_result", "triggers", "near_neighbors", "success_signals"):
+                            if not design.get(field):
+                                add("warning", "design-missing", f"manifest.design.{field} lacks concrete design evidence.")
+                if "package_type" in manifest and manifest.get("package_type") not in {"skill-package", "skill-family"}:
+                    add("error", "package-type", "manifest.json package_type must be skill-package or skill-family.")
 
     package_file = root / "package.json"
     if package_file.exists():
         try:
             package_data = json.loads(package_file.read_text(encoding="utf-8-sig"))
-        except (OSError, json.JSONDecodeError) as exc:
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
             add("error", "package-json", f"package.json is not valid JSON: {exc}")
         else:
             if not isinstance(package_data, dict):
@@ -132,7 +169,7 @@ def validate_skill(skill_path):
     if interface_file.exists():
         try:
             interface = yaml.safe_load(interface_file.read_text(encoding="utf-8-sig"))
-        except (OSError, yaml.YAMLError) as exc:
+        except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
             add("error", "interface-yaml", f"agents/interface.yaml is not valid YAML: {exc}")
         else:
             if not isinstance(interface, dict) or not isinstance(interface.get("interface"), dict):

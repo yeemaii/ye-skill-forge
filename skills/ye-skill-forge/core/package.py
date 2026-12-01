@@ -39,7 +39,7 @@ def read_skill_manifest(root: Path) -> Dict[str, Any]:
             continue
         try:
             value = json.loads(path.read_text(encoding="utf-8-sig"))
-        except (OSError, json.JSONDecodeError):
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
             value = {}
         if isinstance(value, dict):
             values[name] = value
@@ -84,6 +84,9 @@ def validate_package(package_path: str | Path) -> Dict[str, Any]:
         findings.append({"severity": "error", "code": "package-manifest", "message": "需要 package.json 或含 package_type 的 manifest.json"})
     if manifest.get("package_type") not in ("skill-package", "skill-family"):
         findings.append({"severity": "error", "code": "package-type", "message": "包清单必须声明 package_type=skill-package 或 skill-family"})
+    pkg_name = manifest.get("name")
+    if not isinstance(pkg_name, str) or len(pkg_name) > 64 or not NAME_PATTERN.fullmatch(pkg_name):
+        findings.append({"severity": "error", "code": "package-name", "message": "包清单 name 必须是 1-64 个小写字母或数字，并用单个连字符分隔"})
     router = manifest.get("router")
     try:
         router_root = local_path(root, router)
@@ -99,12 +102,16 @@ def validate_package(package_path: str | Path) -> Dict[str, Any]:
         if not router_result["ok"]:
             findings.append({"severity": "error", "code": "router-invalid", "message": "Router SKILL.md 未通过结构校验"})
     root_entry = root / "SKILL.md"
+    root_entry_result = None
     if root_entry.is_file():
         root_findings = validate_skill(root)
-        if any(item["severity"] == "error" for item in root_findings):
-            findings.append({"severity": "error", "code": "root-entry-invalid", "message": "包根 SKILL.md 未通过结构校验"})
-        elif isinstance(manifest.get("name"), str) and load_skill(root)[2].get("name") != manifest["name"]:
-            findings.append({"severity": "error", "code": "root-entry-name", "message": "包根 SKILL.md 名称必须与包清单 name 一致"})
+        root_errors = [item for item in root_findings if item["severity"] == "error"]
+        root_entry_result = {"ok": not root_errors, "findings": root_findings}
+        if root_errors:
+            detail = "; ".join(item["message"] for item in root_errors)
+            findings.append({"severity": "error", "code": "root-entry-invalid", "path": "SKILL.md", "message": f"包根 SKILL.md 未通过结构校验: {detail}"})
+        elif isinstance(pkg_name, str) and load_skill(root)[2].get("name") != pkg_name:
+            findings.append({"severity": "error", "code": "root-entry-name", "path": "SKILL.md", "message": "包根 SKILL.md 名称必须与包清单 name 一致"})
     try:
         children = package_children(root, manifest)
     except ValueError as exc:
@@ -160,7 +167,17 @@ def validate_package(package_path: str | Path) -> Dict[str, Any]:
                 findings.append({"severity": "error", "code": "undeclared-entry", "path": relative.as_posix(), "message": "活动 SKILL.md 必须声明为 Router 或子 Skill；教学案例使用 SKILL.example.md"})
     except ValueError as exc:
         findings.append({"severity": "error", "code": "package-source-boundary", "message": str(exc)})
-    return {"ok": not any(i["severity"] == "error" for i in findings) and router_result["ok"] and all(i["ok"] for i in child_results), "package": str(root), "manifest": manifest, "router": str(router), "router_result": router_result, "children": child_results, "findings": findings, "evidence_status": "executed-structure"}
+    return {
+        "ok": not any(i["severity"] == "error" for i in findings) and router_result["ok"] and all(i["ok"] for i in child_results),
+        "package": str(root),
+        "manifest": manifest,
+        "router": str(router),
+        "router_result": router_result,
+        "root_entry_result": root_entry_result,
+        "children": child_results,
+        "findings": findings,
+        "evidence_status": "executed-structure",
+    }
 
 
 def route_eval(package_path: str | Path) -> Dict[str, Any]:
@@ -175,7 +192,7 @@ def route_eval(package_path: str | Path) -> Dict[str, Any]:
             cases = loaded if isinstance(loaded, list) else loaded.get("cases", []) if isinstance(loaded, dict) else []
             if not isinstance(cases, list):
                 raise ValueError("cases 必须是列表")
-        except (OSError, json.JSONDecodeError, ValueError):
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError):
             cases = []
             result.setdefault("findings", []).append({"severity": "error", "code": "route-cases", "message": "路由样例不是有效 JSON"})
     routing = manifest.get("routing") or {}
@@ -244,8 +261,9 @@ def handoff_check(package_path: str | Path) -> Dict[str, Any]:
     required = {"input", "output", "state"}
     present = {key for key, value in handoff.items() if isinstance(value, str) and value.strip()} if isinstance(handoff, dict) else set()
     missing = sorted(required - present)
-    if missing:
-        result.setdefault("findings", []).append({"severity": "error", "code": "handoff-fields", "message": f"交接契约缺少字段: {', '.join(missing)}"})
+    findings = result.setdefault("findings", [])
+    if missing and not any(item.get("code") == "handoff-contract" for item in findings):
+        findings.append({"severity": "error", "code": "handoff-fields", "message": f"交接契约缺少字段: {', '.join(missing)}"})
     result.update({"ok": result.get("ok", False) and not missing, "handoff": handoff or {}, "missing_fields": missing, "evidence_status": "executed-structure"})
     return result
 

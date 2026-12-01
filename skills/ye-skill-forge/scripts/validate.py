@@ -22,7 +22,7 @@ def main():
 
     findings = validate_skill(args.skill_path)
     if args.json:
-        print(json.dumps(findings, ensure_ascii=True, indent=2))
+        print(json.dumps(findings, ensure_ascii=False, indent=2))
     else:
         print(f"Structural validation: {args.skill_path}")
         for finding in findings:

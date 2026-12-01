@@ -165,7 +165,7 @@ def main():
             print(f"Proposal written to {report_path}")
         else:
             print(report)
-    except (FileNotFoundError, ValueError) as exc:
+    except (OSError, ValueError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 2
     return 0

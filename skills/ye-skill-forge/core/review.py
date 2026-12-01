@@ -10,7 +10,7 @@ from core.skill_utils import validate_skill
 PROFILES = {"scaffold": "local", "production": "production", "library": "distribution", "governed": "distribution"}
 
 
-def review_skill(root, *, profile="auto", persist=True, child_component=False):
+def review_skill(root, *, profile="auto", persist=True, child_component=False, policy_root=None):
     root = Path(root).resolve()
     manifest = package_manifest(root)
     if profile == "auto":
@@ -36,6 +36,8 @@ def review_skill(root, *, profile="auto", persist=True, child_component=False):
         structure = validate_package(root)
         findings = list(structure["findings"])
         members = [{"path": structure.get("router"), **structure.get("router_result", {})}] + structure.get("children", [])
+        if isinstance(structure.get("root_entry_result"), dict):
+            members.append({"path": "SKILL.md", **structure["root_entry_result"]})
         for member in members:
             findings.extend({**item, "path": member.get("path")} for item in member.get("findings", []) if item["severity"] == "error")
         gate("structure", "block" if not structure["ok"] else "warn" if any(item["severity"] == "warning" for item in findings) else "checked", "package-validate", findings=findings, details=structure)
@@ -53,7 +55,7 @@ def review_skill(root, *, profile="auto", persist=True, child_component=False):
             children = []
             targets = [{"name": "router", "path": structure["router"]}] + structure["children"]
             for child in targets:
-                result = review_skill(root / child["path"], profile=profile, persist=False, child_component=True)
+                result = review_skill(root / child["path"], profile=profile, persist=False, child_component=True, policy_root=root)
                 children.append({"name": child["name"], "path": child["path"], **result})
             gate("children", "block" if any(c["blockers"] for c in children) else "warn" if any(c["warnings"] for c in children) else "checked", "embedded-child-reviews", children=children)
     else:
@@ -81,7 +83,7 @@ def review_skill(root, *, profile="auto", persist=True, child_component=False):
     elif profile != "distribution":
         skipped.extend({"key": key, "reason": "Only required for distribution review"} for key in ("ir", "registry"))
 
-    trust = trust_audit(root, persist=False)
+    trust = trust_audit(root, persist=False, policy_root=policy_root)
     gate("trust", "block" if not trust["ok"] else "warn" if any(i["severity"] == "warn" for i in trust["findings"]) else "checked", "static-source-scan", details=trust)
     behavior = behavior_evidence(root)
     if behavior.get("ok"):
