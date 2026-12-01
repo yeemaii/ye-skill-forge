@@ -9,27 +9,26 @@ import tempfile
 import unittest
 import zipfile
 
-import yaml
-
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from core.evolution import apply_evolution, build_evidence_packet, record_evolution, rollback_evolution
 from core.feedback_parser import FeedbackParser
-from core.generator import generate_skill
 from core.intent import clarify, high_information_questions
 from core.lifecycle import (
     atlas,
     build_skill_ir,
     compile_targets,
+    drift_report,
     package_skill,
+    telemetry_event,
     tree_sha256,
     trust_audit,
     upgrade_check,
 )
 from core.package import create_package_scaffold, handoff_check, validate_package
 from core.review import review_skill
-from core.skill_utils import TEMPLATE_PLACEHOLDERS, estimate_tokens, load_skill, validate_skill
+from core.skill_utils import LARGE_ENTRYPOINT_TOKEN_LIMIT, estimate_tokens, load_skill, validate_skill
 from scripts.create import create_package
 from scripts.evaluate import evaluate_skill
 from scripts.materialize_example import materialize_example
@@ -274,7 +273,9 @@ class V26HardeningTests(unittest.TestCase):
             self.assertEqual(manifest["design"]["outputs"], ["覆盖后的输出"])
             self.assertEqual(manifest["design"]["boundaries"], ["覆盖后的边界"])
             self.assertEqual(manifest["design"]["triggers"], ["覆盖后的触发"])
-            self.assertEqual(manifest["design"]["success_signals"], ["覆盖后的质量检查"])
+            self.assertEqual(manifest["design"]["success_signals"], ["事实均有引用", "覆盖后的质量检查"])
+            self.assertEqual(manifest["owner"], "Unspecified")
+            self.assertEqual(load_skill(target)[2]["metadata"]["author"], "Unspecified")
             self.assertNotIn("lifecycle_stage", manifest)
 
             # Minimal template passes evaluate.py --strict, and validate/evaluate --json use ensure_ascii=False
@@ -313,10 +314,21 @@ class V26HardeningTests(unittest.TestCase):
                     findings = validate_skill(root)
                     self.assertTrue(any(f["code"] == "template-token-review" for f in findings), findings)
 
-            # CJK-aware token estimation catches large Chinese entrypoints
-            big_cn = "这是一段用于测试中文上下文估算的规则说明。" * 280  # ~5600 CJK chars -> > 6000 tokens
-            self.assertGreater(estimate_tokens(big_cn), 6000)
-            (root / "SKILL.md").write_text(f"---\nname: source-notes\ndescription: Organize notes with citations and provenance.\n---\n# Test\n{big_cn}\n", encoding="utf-8")
+            # CJK-aware token estimation catches bloated Chinese entrypoints above 4000 tokens while keeping concise skills clean
+            self.assertEqual(LARGE_ENTRYPOINT_TOKEN_LIMIT, 4000)
+            ye_tokens = estimate_tokens((ROOT / "SKILL.md").read_text(encoding="utf-8-sig"))
+            self.assertLess(ye_tokens, LARGE_ENTRYPOINT_TOKEN_LIMIT)
+            self.assertFalse(any(f["code"] == "large-entrypoint" for f in validate_skill(ROOT)))
+
+            ok_cn = "这是一段用于测试中文上下文估算的规则说明。" * 145  # ~3480 tokens < 4000
+            self.assertLess(estimate_tokens(ok_cn), LARGE_ENTRYPOINT_TOKEN_LIMIT)
+            (root / "SKILL.md").write_text(f"---\nname: source-notes\ndescription: Organize notes with citations and provenance.\n---\n# Test\n{ok_cn}\n", encoding="utf-8")
+            self.assertFalse(any(f["code"] == "large-entrypoint" for f in validate_skill(root)))
+
+            bloated_cn = "这是一段用于测试中文上下文估算的规则说明。" * 195  # ~4680 tokens (caught by 4000 threshold, previously missed by 6000)
+            self.assertGreater(estimate_tokens(bloated_cn), LARGE_ENTRYPOINT_TOKEN_LIMIT)
+            self.assertLess(estimate_tokens(bloated_cn), 6000)
+            (root / "SKILL.md").write_text(f"---\nname: source-notes\ndescription: Organize notes with citations and provenance.\n---\n# Test\n{bloated_cn}\n", encoding="utf-8")
             findings = validate_skill(root)
             self.assertTrue(any(f["code"] == "large-entrypoint" for f in findings))
 
@@ -767,6 +779,220 @@ class V26HardeningTests(unittest.TestCase):
             (skill / "references/new.md").mkdir()
             with self.assertRaisesRegex(ValueError, "目录"):
                 rollback_evolution(skill, applied["rollback_record"])
+
+    def test_cli_author_defaults_signal_merging_intent_job_override_and_package_init_author(self):
+        with tempfile.TemporaryDirectory() as temp:
+            temp = Path(temp)
+
+            # 1. Both scripts/create.py and scripts/ye.py create default author to Unspecified
+            direct = temp / "direct-default"
+            proc_direct = subprocess.run(
+                [sys.executable, str(ROOT / "scripts/create.py"), "Direct", "--slug", "direct", "--job", "整理会议纪要", "--output", str(direct)],
+                capture_output=True, text=True, encoding="utf-8",
+            )
+            self.assertEqual(proc_direct.returncode, 0, proc_direct.stderr)
+            self.assertEqual(load_skill(direct)[2]["metadata"]["author"], "Unspecified")
+            self.assertEqual(json.loads((direct / "manifest.json").read_text(encoding="utf-8"))["owner"], "Unspecified")
+
+            ye_default = temp / "ye-default"
+            proc_ye = subprocess.run(
+                [sys.executable, str(ROOT / "scripts/ye.py"), "create", "YeDefault", "--slug", "ye-default", "--job", "整理会议纪要", "--output-dir", str(ye_default)],
+                capture_output=True, text=True, encoding="utf-8",
+            )
+            self.assertEqual(proc_ye.returncode, 0, proc_ye.stderr)
+            self.assertEqual(load_skill(ye_default)[2]["metadata"]["author"], "Unspecified")
+            self.assertEqual(json.loads((ye_default / "manifest.json").read_text(encoding="utf-8"))["owner"], "Unspecified")
+
+            # Brief with author preserved when --author omitted; null/blank author falls back to Unspecified
+            brief_with_author = temp / "brief-author.json"
+            write_json(brief_with_author, {**base_brief(), "author": "DomainOwner", "success_signals": "事实均有引用；保留原文时间戳"})
+            merged_target = temp / "merged-signals"
+            proc_merge = subprocess.run(
+                [
+                    sys.executable, str(ROOT / "scripts/ye.py"), "create", "Merged",
+                    "--slug", "merged-signals", "--brief-file", str(brief_with_author),
+                    "--quality-check", "- 事实均有引用",
+                    "--quality-check", "缺失字段标未知",
+                    "--output-dir", str(merged_target),
+                ],
+                capture_output=True, text=True, encoding="utf-8",
+            )
+            self.assertEqual(proc_merge.returncode, 0, proc_merge.stderr)
+            self.assertEqual(load_skill(merged_target)[2]["metadata"]["author"], "DomainOwner")
+            merged_manifest = json.loads((merged_target / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(merged_manifest["owner"], "DomainOwner")
+            self.assertEqual(
+                merged_manifest["design"]["success_signals"],
+                ["事实均有引用", "保留原文时间戳", "缺失字段标未知"],
+            )
+
+            # Explicit --success-signal overrides brief success_signals and merges with --quality-check
+            override_target = temp / "override-signals"
+            brief_null_author = temp / "brief-null-author.json"
+            write_json(brief_null_author, {**base_brief(), "author": None})
+            proc_override = subprocess.run(
+                [
+                    sys.executable, str(ROOT / "scripts/ye.py"), "create", "Override",
+                    "--slug", "override-signals", "--brief-file", str(brief_null_author),
+                    "--success-signal", "显式成功信号",
+                    "--quality-check", "附加检查",
+                    "--output-dir", str(override_target),
+                ],
+                capture_output=True, text=True, encoding="utf-8",
+            )
+            self.assertEqual(proc_override.returncode, 0, proc_override.stderr)
+            self.assertEqual(load_skill(override_target)[2]["metadata"]["author"], "Unspecified")
+            override_manifest = json.loads((override_target / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(override_manifest["owner"], "Unspecified")
+            self.assertEqual(override_manifest["design"]["success_signals"], ["显式成功信号", "附加检查"])
+
+            # 2. package-init and create_package_scaffold default author to Unspecified and accept --author
+            pkg_default = temp / "pkg-default"
+            proc_pkg_default = subprocess.run(
+                [sys.executable, str(ROOT / "scripts/ye.py"), "package-init", "pkg-default", "--child", "alpha", "--output-dir", str(pkg_default)],
+                capture_output=True, text=True, encoding="utf-8",
+            )
+            self.assertEqual(proc_pkg_default.returncode, 0, proc_pkg_default.stderr)
+            self.assertTrue(validate_package(pkg_default)["ok"])
+            self.assertEqual(json.loads((pkg_default / "package.json").read_text(encoding="utf-8"))["owner"], "Unspecified")
+            self.assertEqual(load_skill(pkg_default / "router")[2]["metadata"]["author"], "Unspecified")
+            self.assertEqual(load_skill(pkg_default / "skills/alpha")[2]["metadata"]["author"], "Unspecified")
+
+            pkg_custom = temp / "pkg-custom"
+            proc_pkg_custom = subprocess.run(
+                [
+                    sys.executable, str(ROOT / "scripts/ye.py"), "package-init", "pkg-custom",
+                    "--child", "alpha", "--child", "beta",
+                    "--author", "Team: Core #1",
+                    "--output-dir", str(pkg_custom),
+                ],
+                capture_output=True, text=True, encoding="utf-8",
+            )
+            self.assertEqual(proc_pkg_custom.returncode, 0, proc_pkg_custom.stderr)
+            self.assertTrue(validate_package(pkg_custom)["ok"])
+            self.assertEqual(json.loads((pkg_custom / "package.json").read_text(encoding="utf-8"))["owner"], "Team: Core #1")
+            self.assertEqual(load_skill(pkg_custom / "router")[2]["metadata"]["author"], "Team: Core #1")
+            self.assertEqual(load_skill(pkg_custom / "skills/beta")[2]["metadata"]["author"], "Team: Core #1")
+
+            # 3. ye.py intent --job overrides brief job and recurring_job for both --brief and --brief-file
+            intent_brief_file = temp / "intent-brief.json"
+            write_json(intent_brief_file, {"job": "旧job", "recurring_job": "旧recurring", "outputs": ["报告"]})
+            proc_intent_file = subprocess.run(
+                [sys.executable, str(ROOT / "scripts/ye.py"), "intent", "--brief-file", str(intent_brief_file), "--job", "显式覆盖任务"],
+                capture_output=True, text=True, encoding="utf-8",
+            )
+            self.assertEqual(proc_intent_file.returncode, 0, proc_intent_file.stderr)
+            self.assertEqual(json.loads(proc_intent_file.stdout)["recurring_job"], "显式覆盖任务")
+
+            proc_intent_json = subprocess.run(
+                [sys.executable, str(ROOT / "scripts/ye.py"), "intent", "--brief", json.dumps({"recurring_job": "旧任务"}, ensure_ascii=False), "--job", "JSON覆盖任务"],
+                capture_output=True, text=True, encoding="utf-8",
+            )
+            self.assertEqual(proc_intent_json.returncode, 0, proc_intent_json.stderr)
+            self.assertEqual(json.loads(proc_intent_json.stdout)["recurring_job"], "JSON覆盖任务")
+
+    def test_bounded_telemetry_rolling_window_drift_and_packaging_isolation(self):
+        with tempfile.TemporaryDirectory() as temp:
+            temp = Path(temp)
+            root = temp / "bounded-skill"
+            create_package(base_brief(), root)
+
+            # Empty telemetry reports no-data without creating .ye
+            empty_drift = drift_report(root)
+            self.assertEqual(empty_drift["status"], "no-data")
+            self.assertEqual(empty_drift["events"], 0)
+            self.assertEqual(empty_drift["truncated_events"], 0)
+            self.assertFalse((root / ".ye").exists())
+
+            # Invalid max_events rejected cleanly
+            for bad_limit in (0, -3, True, False, "10"):
+                with self.subTest(bad_limit=bad_limit):
+                    with self.assertRaises(ValueError):
+                        telemetry_event(root, "script_run", "accepted", max_events=bad_limit)
+                    with self.assertRaises(ValueError):
+                        drift_report(root, max_events=bad_limit)
+
+            # Record 3 events within window=5 (first event has failure)
+            r1 = telemetry_event(root, "skill_output", "rejected", "bad_output", command="run-1", max_events=5)
+            self.assertFalse(r1["compacted"])
+            self.assertEqual(r1["retained_events"], 1)
+            self.assertEqual(r1["truncated_events"], 0)
+            self.assertFalse((root / ".ye/telemetry_meta.json").exists())
+
+            for idx in range(2, 6):
+                res = telemetry_event(root, "script_run", "accepted", "none", command=f"run-{idx}", max_events=5)
+                self.assertFalse(res["compacted"])
+                self.assertEqual(res["retained_events"], idx)
+            # Still in window -> drift status reflects bad_output
+            mid_drift = drift_report(root, max_events=5)
+            self.assertEqual(mid_drift["status"], "drift")
+            self.assertEqual(mid_drift["events"], 5)
+            self.assertEqual(mid_drift["failures"], {"bad_output": 1})
+            self.assertEqual(mid_drift["truncated_events"], 0)
+
+            # Write 3 more healthy events -> rolls out run-1..run-3, keeping run-4..run-8
+            for idx in range(6, 9):
+                res = telemetry_event(root, "script_run", "accepted", "none", command=f"run-{idx}", max_events=5)
+                self.assertTrue(res["compacted"])
+                self.assertEqual(res["retained_events"], 5)
+                self.assertEqual(res["truncated_events"], idx - 5)
+
+            lines = (root / ".ye/telemetry_events.jsonl").read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(lines), 5)
+            commands = [json.loads(line)["command"] for line in lines]
+            self.assertEqual(commands, ["run-4", "run-5", "run-6", "run-7", "run-8"])
+
+            # Drift reflects healthy active window while preserving historical archived_failures count
+            rolled_drift = drift_report(root, max_events=5)
+            self.assertEqual(rolled_drift["status"], "healthy")
+            self.assertEqual(rolled_drift["events"], 5)
+            self.assertEqual(rolled_drift["retained_events"], 5)
+            self.assertEqual(rolled_drift["truncated_events"], 3)
+            self.assertEqual(rolled_drift["total_recorded_events"], 8)
+            self.assertEqual(rolled_drift["failures"], {})
+            self.assertEqual(rolled_drift["archived_failures"], {"bad_output": 1})
+
+            # CLI telemetry record/drift --max-events works end-to-end
+            cli_rec = subprocess.run(
+                [sys.executable, str(ROOT / "scripts/ye.py"), "telemetry", str(root), "record", "--command", "cli-9", "--max-events", "5"],
+                capture_output=True, text=True, encoding="utf-8",
+            )
+            self.assertEqual(cli_rec.returncode, 0, cli_rec.stderr)
+            cli_rec_json = json.loads(cli_rec.stdout)
+            self.assertTrue(cli_rec_json["compacted"])
+            self.assertEqual(cli_rec_json["truncated_events"], 4)
+
+            cli_drift = subprocess.run(
+                [sys.executable, str(ROOT / "scripts/ye.py"), "telemetry", str(root), "drift", "--max-events", "5"],
+                capture_output=True, text=True, encoding="utf-8",
+            )
+            self.assertEqual(cli_drift.returncode, 0, cli_drift.stderr)
+            cli_drift_json = json.loads(cli_drift.stdout)
+            self.assertEqual(cli_drift_json["truncated_events"], 4)
+            self.assertEqual(cli_drift_json["total_recorded_events"], 9)
+
+            # Packaging still excludes .ye/telemetry_events.jsonl and .ye/telemetry_meta.json
+            pkg = package_skill(root, temp / "dist", True)
+            with zipfile.ZipFile(pkg["archive"]) as zf:
+                self.assertFalse(any(name.startswith(".ye/") for name in zf.namelist()))
+
+            # Pre-existing oversized + corrupted jsonl handled gracefully by drift_report without crashing
+            legacy = temp / "legacy-telemetry"
+            create_package(base_brief(), legacy)
+            (legacy / ".ye").mkdir()
+            raw_lines = [
+                "not-json",
+                "123",
+                json.dumps({"event": "skill_output", "failure_type": "wrong_trigger", "command": "old-1"}),
+                json.dumps({"event": "script_run", "failure_type": "none", "command": "keep-1"}),
+                json.dumps({"event": "script_run", "failure_type": "none", "command": "keep-2"}),
+            ]
+            (legacy / ".ye/telemetry_events.jsonl").write_text("\n".join(raw_lines) + "\n", encoding="utf-8")
+            legacy_drift = drift_report(legacy, max_events=2)
+            self.assertEqual(legacy_drift["status"], "healthy")
+            self.assertEqual(legacy_drift["events"], 2)
+            self.assertEqual(legacy_drift["truncated_events"], 1)
+            self.assertEqual(legacy_drift["archived_failures"], {"wrong_trigger": 1})
 
 
 if __name__ == "__main__":

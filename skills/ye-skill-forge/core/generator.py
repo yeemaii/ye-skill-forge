@@ -112,7 +112,7 @@ def generate_frontmatter(skill_data):
     description = " ".join(str(skill_data.get("description", "")).split())
     if not description:
         raise ValueError("A non-empty skill description is required")
-    author = str(skill_data.get("author", "Unspecified")).strip() or "Unspecified"
+    author = str(skill_data.get("author") or "Unspecified").strip() or "Unspecified"
     return (
         "---\n"
         f"name: {name}\n"
@@ -150,7 +150,7 @@ def generate_manifest(skill_data):
         "name": skill_data.get("name", ""),
         "version": "1.0.0",
         "description": " ".join(str(skill_data.get("description", "")).split()),
-        "owner": str(skill_data.get("owner") or skill_data.get("author") or "Unspecified"),
+        "owner": str(skill_data.get("owner") or "").strip() or str(skill_data.get("author") or "").strip() or "Unspecified",
         "updated_at": now,
         "status": "draft",
         "maturity_tier": skill_data.get("maturity_tier", "scaffold"),

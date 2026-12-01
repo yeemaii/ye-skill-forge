@@ -257,7 +257,7 @@ def main():
     parser.add_argument("--architecture", help="Required for the advanced template")
     parser.add_argument("--agents", help="Required for the advanced template; state roles or why delegation is not used")
     parser.add_argument("--configuration", help="User choices that materially change behavior")
-    parser.add_argument("--author", default="Ye")
+    parser.add_argument("--author", default="Unspecified")
     args = parser.parse_args()
 
     try:

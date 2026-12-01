@@ -9,6 +9,7 @@ import yaml
 
 NAME_PATTERN = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 MATURITY_TIERS = {"scaffold", "production", "library", "governed"}
+LARGE_ENTRYPOINT_TOKEN_LIMIT = 4000
 FRONTMATTER_PATTERN = re.compile(
     r"\A---[ \t]*\r?\n(?P<yaml>.*?)\r?\n---[ \t]*(?:\r?\n|\Z)",
     re.DOTALL,
@@ -121,7 +122,7 @@ def validate_skill(skill_path):
         add("warning", "scaffold-content", "Generated scaffold still contains generic guidance; replace it with the target domain method before calling the Skill complete.")
 
     estimated_tokens = estimate_tokens(skill_file.read_text(encoding="utf-8-sig"))
-    if estimated_tokens > 6000:
+    if estimated_tokens > LARGE_ENTRYPOINT_TOKEN_LIMIT:
         add("warning", "large-entrypoint", f"SKILL.md is about {estimated_tokens} tokens; move deferred detail into references.")
 
     manifest_file = root / "manifest.json"

@@ -268,10 +268,12 @@ def handoff_check(package_path: str | Path) -> Dict[str, Any]:
     return result
 
 
-def create_package_scaffold(name: str, output_dir: str | Path, children: List[str]) -> Dict[str, Any]:
+def create_package_scaffold(name: str, output_dir: str | Path, children: List[str], author: str = "Unspecified") -> Dict[str, Any]:
     """创建可立即校验的包骨架；业务职责仍需由作者补全。"""
     if len(name) > 64 or not NAME_PATTERN.fullmatch(name or ""):
         raise ValueError("包名必须是小写字母或数字，并用单个连字符分隔")
+    author_value = str(author or "").strip() or "Unspecified"
+    author_yaml = json.dumps(author_value, ensure_ascii=False)
     normalized = []
     for child in children:
         child = str(child).strip().lower()
@@ -296,6 +298,7 @@ def create_package_scaffold(name: str, output_dir: str | Path, children: List[st
             "package_type": "skill-family",
             "name": name,
             "version": "0.1.0",
+            "owner": author_value,
             "status": "draft",
             "router": "router",
             "children": [{"name": child, "path": f"skills/{child}"} for child in normalized],
@@ -307,14 +310,14 @@ def create_package_scaffold(name: str, output_dir: str | Path, children: List[st
         router = staging / "router"
         router.mkdir(parents=True)
         (router / "SKILL.md").write_text(
-            f"---\nname: {name[:57].rstrip('-')}-router\ndescription: 路由 {name} 的子 Skill 请求并交接上下文；不直接完成子 Skill 业务工作。\nmetadata:\n  author: Ye Skill Forge\n  version: \"0.1.0\"\n---\n\n# {name} Router\n\n## Workflow\n1. 读取 ../package.json 的子 Skill 注册表和 routing.rules，识别请求。\n2. 单职责选择一个子 Skill；复合请求给出有序执行计划和各阶段交接信息。\n3. 无法区分时询问会改变路由的问题；不属于本包时返回 out-of-scope。\n4. 交接 input、output、state 和证据要求；子 Skill 失败时报告断点并停止依赖它的后续阶段。\n\n## Boundaries\n- 不替子 Skill 执行业务工作。\n- 本文件是骨架，尚未验证真实路由行为。\n",
+            f"---\nname: {name[:57].rstrip('-')}-router\ndescription: 路由 {name} 的子 Skill 请求并交接上下文；不直接完成子 Skill 业务工作。\nmetadata:\n  author: {author_yaml}\n  version: \"0.1.0\"\n---\n\n# {name} Router\n\n## Workflow\n1. 读取 ../package.json 的子 Skill 注册表和 routing.rules，识别请求。\n2. 单职责选择一个子 Skill；复合请求给出有序执行计划和各阶段交接信息。\n3. 无法区分时询问会改变路由的问题；不属于本包时返回 out-of-scope。\n4. 交接 input、output、state 和证据要求；子 Skill 失败时报告断点并停止依赖它的后续阶段。\n\n## Boundaries\n- 不替子 Skill 执行业务工作。\n- 本文件是骨架，尚未验证真实路由行为。\n",
             encoding="utf-8",
         )
         for child in normalized:
             child_dir = staging / "skills" / child
             child_dir.mkdir(parents=True)
             (child_dir / "SKILL.md").write_text(
-                f"---\nname: {child}\ndescription: 执行 {child} 负责的可重复工作；职责和边界需要作者补全。\nmetadata:\n  author: Ye Skill Forge\n  version: \"0.1.0\"\n---\n\n# {child}\n\n## Workflow\n1. 明确输入和缺失字段。\n2. 执行本 Skill 的具体工作。\n3. 返回可核查结果和证据状态。\n\n## Boundaries\n- 只处理本 Skill 的职责。\n",
+                f"---\nname: {child}\ndescription: 执行 {child} 负责的可重复工作；职责和边界需要作者补全。\nmetadata:\n  author: {author_yaml}\n  version: \"0.1.0\"\n---\n\n# {child}\n\n## Workflow\n1. 明确输入和缺失字段。\n2. 执行本 Skill 的具体工作。\n3. 返回可核查结果和证据状态。\n\n## Boundaries\n- 只处理本 Skill 的职责。\n",
                 encoding="utf-8",
             )
         (staging / "evals").mkdir()

@@ -3,6 +3,7 @@
 
 import argparse
 import json
+import re
 import sys
 import zipfile
 from pathlib import Path
@@ -14,6 +15,7 @@ sys.path.insert(0, str(ROOT))
 
 from core.cli import configure_console
 from core.lifecycle import (
+    DEFAULT_MAX_TELEMETRY_EVENTS,
     TARGETS,
     atlas,
     compile_targets,
@@ -73,6 +75,24 @@ def command_evaluate(args):
     return emit(evaluate_skill(args.skill_dir))
 
 
+def _merge_unique_items(*sources):
+    items = []
+    for source in sources:
+        if isinstance(source, str):
+            raw = re.split(r"[\n;,；]+", source)
+        elif isinstance(source, (list, tuple)):
+            raw = source
+        elif source is None:
+            raw = []
+        else:
+            raw = [source]
+        for entry in raw:
+            cleaned = re.sub(r"^\s*[-*]\s+", "", str(entry).strip()).strip()
+            if cleaned and cleaned not in items:
+                items.append(cleaned)
+    return items
+
+
 def command_create(args):
     try:
         data = {}
@@ -87,8 +107,8 @@ def command_create(args):
         data["template"] = template
         if args.author is not None:
             data["author"] = args.author
-        else:
-            data.setdefault("author", "Ye")
+        elif not str(data.get("author") or "").strip():
+            data["author"] = "Unspecified"
         for key, value, brief_alias in (
             ("job", args.job, "recurring_job"),
             ("input_description", args.input_description, "inputs"),
@@ -117,11 +137,10 @@ def command_create(args):
                     else:
                         data[brief_alias] = value
         if args.quality_check:
-            data["quality_standards"] = "\n".join(f"- {item}" for item in args.quality_check)
-            if args.success_signal:
-                data["success_signals"] = list(dict.fromkeys([*args.success_signal, *args.quality_check]))
-            else:
-                data["success_signals"] = list(args.quality_check)
+            cleaned_checks = _merge_unique_items(args.quality_check)
+            data["quality_standards"] = "\n".join(f"- {item}" for item in cleaned_checks)
+            base_signals = args.success_signal if args.success_signal else data.get("success_signals")
+            data["success_signals"] = _merge_unique_items(base_signals, cleaned_checks)
         if args.root_confirmed:
             data["root_confirmed"] = True
         else:
@@ -147,6 +166,11 @@ def command_intent(args):
         brief = read_json(args.brief_file, None) if args.brief_file else json.loads(args.brief) if args.brief else {"idea": args.idea, "job": args.job}
         if not isinstance(brief, dict):
             raise ValueError("意图简报必须是 JSON 对象")
+        if args.job and args.job.strip():
+            brief = dict(brief)
+            explicit_job = args.job.strip()
+            brief["job"] = explicit_job
+            brief["recurring_job"] = explicit_job
     except (json.JSONDecodeError, ValueError) as exc:
         return emit({"ok": False, "error": f"--brief 不是有效 JSON: {exc}"})
     result = clarify(brief, args.max_questions)
@@ -242,8 +266,17 @@ def command_registry(args):
 def command_telemetry(args):
     try:
         if args.action == "record":
-            return emit(telemetry_event(args.skill_dir, args.event, args.outcome, args.failure_type, args.command))
-        return emit(drift_report(args.skill_dir))
+            return emit(
+                telemetry_event(
+                    args.skill_dir,
+                    args.event,
+                    args.outcome,
+                    args.failure_type,
+                    args.command,
+                    max_events=args.max_events,
+                )
+            )
+        return emit(drift_report(args.skill_dir, max_events=args.max_events))
     except (ValueError, OSError) as exc:
         return emit({"ok": False, "error": str(exc)})
 
@@ -254,7 +287,14 @@ def command_package_validate(args):
 
 def command_package_create(args):
     try:
-        return emit(create_package_scaffold(args.slug, args.output_dir or default_skill_output(args.slug), args.child))
+        return emit(
+            create_package_scaffold(
+                args.slug,
+                args.output_dir or default_skill_output(args.slug),
+                args.child,
+                author=args.author,
+            )
+        )
     except (ValueError, FileExistsError, OSError) as exc:
         return emit({"ok": False, "error": str(exc)})
 
@@ -440,6 +480,7 @@ def build_parser():
     telemetry.add_argument("--outcome", default="accepted")
     telemetry.add_argument("--failure-type", default="none")
     telemetry.add_argument("--command", default="manual")
+    telemetry.add_argument("--max-events", type=int, default=DEFAULT_MAX_TELEMETRY_EVENTS, help="本地遥测保留窗口上限（默认 500）")
     telemetry.set_defaults(func=command_telemetry)
 
     atlas_parser = sub.add_parser("atlas", help="扫描多个 skill 的静态路由重叠")
@@ -455,6 +496,7 @@ def build_parser():
     package_create.add_argument("slug", help="小写包名")
     package_create.add_argument("--child", action="append", required=True, help="子 Skill 名称，可重复")
     package_create.add_argument("--output-dir")
+    package_create.add_argument("--author", default="Unspecified", help="作者/负责人（默认 Unspecified）")
     package_create.set_defaults(func=command_package_create)
 
     route_parser = sub.add_parser("route-eval", help="检查包级路由样例和目标")

@@ -1075,37 +1075,181 @@ def registry_audit(root, *, persist=True):
     return write_report(root, "registry_audit", result, "注册审计", persist=persist)
 
 
-def telemetry_event(root, event, outcome="unknown", failure_type="none", command="manual"):
-    root = Path(root).resolve()
-    allowed_events = {"skill_activation", "skill_output", "script_run", "review_event"}
-    allowed_outcomes = {"accepted", "edited", "rejected", "missed", "failed", "reviewed", "unknown"}
-    allowed_failures = {"wrong_trigger", "under_trigger", "bad_output", "missing_resource", "script_error", "review_overdue", "none"}
-    if event not in allowed_events or outcome not in allowed_outcomes or failure_type not in allowed_failures:
-        raise ValueError("遥测事件、结果或失败类型不在允许集合中")
-    event_path = root / ".ye" / "telemetry_events.jsonl"
-    event_path.parent.mkdir(parents=True, exist_ok=True)
-    item = {"event": event, "skill": package_manifest(root).get("name", root.name), "version": package_manifest(root).get("version", ""), "source": "manual", "command": command, "outcome": outcome, "failure_type": failure_type, "timestamp": utc_now()}
-    with event_path.open("a", encoding="utf-8", newline="\n") as handle:
-        handle.write(json.dumps(item, ensure_ascii=False) + "\n")
-    return {"ok": True, "event_path": str(event_path), "recorded_fields": sorted(item), "privacy": "metadata-only"}
+DEFAULT_MAX_TELEMETRY_EVENTS = 500
+TELEMETRY_ALLOWED_EVENTS = {"skill_activation", "skill_output", "script_run", "review_event"}
+TELEMETRY_ALLOWED_OUTCOMES = {"accepted", "edited", "rejected", "missed", "failed", "reviewed", "unknown"}
+TELEMETRY_ALLOWED_FAILURES = {"wrong_trigger", "under_trigger", "bad_output", "missing_resource", "script_error", "review_overdue", "none"}
 
 
-def drift_report(root):
+def _validate_max_events(max_events):
+    if isinstance(max_events, bool) or not isinstance(max_events, int) or max_events < 1:
+        raise ValueError("max_events 必须是大于等于 1 的整数")
+    return max_events
+
+
+def _atomic_write_text(path, content):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    tmp_path = Path(tmp_name)
+    try:
+        with open(fd, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(content)
+        tmp_path.replace(path)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _telemetry_paths(root):
     root = Path(root).resolve()
-    event_path = root / ".ye" / "telemetry_events.jsonl"
+    ye_dir = root / ".ye"
+    if ye_dir.is_symlink() or not is_within(ye_dir.resolve(), root):
+        raise ValueError(".ye 目录不能通过链接超出目标边界")
+    event_path = ye_dir / "telemetry_events.jsonl"
+    meta_path = ye_dir / "telemetry_meta.json"
+    for candidate in (event_path, meta_path):
+        if candidate.is_symlink() or not is_within(candidate.resolve(), root):
+            raise ValueError("遥测文件不能通过链接超出目标边界")
+    return root, event_path, meta_path
+
+
+def _read_telemetry_events(event_path):
+    if not event_path.is_file():
+        return [], 0
+    lines = event_path.read_text(encoding="utf-8-sig", errors="replace").splitlines()
     events = []
-    if event_path.is_file():
-        for line in event_path.read_text(encoding="utf-8-sig").splitlines():
-            try:
-                events.append(json.loads(line))
-            except json.JSONDecodeError:
-                continue
+    for line in lines:
+        if not line.strip():
+            continue
+        try:
+            parsed = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(parsed, dict):
+            events.append(parsed)
+    return events, len(lines)
+
+
+def _read_telemetry_meta(meta_path):
+    raw = read_json(meta_path, {})
+    if not isinstance(raw, dict):
+        return 0, {}, None
+    truncated = raw.get("truncated_events", 0)
+    if isinstance(truncated, bool) or not isinstance(truncated, int) or truncated < 0:
+        truncated = 0
+    raw_failures = raw.get("archived_failures", {})
+    archived_failures = {}
+    if isinstance(raw_failures, dict):
+        for key, value in raw_failures.items():
+            if isinstance(key, str) and key != "none" and not isinstance(value, bool) and isinstance(value, int) and value > 0:
+                archived_failures[key] = value
+    last_compacted_at = raw.get("last_compacted_at") if isinstance(raw.get("last_compacted_at"), str) else None
+    return truncated, archived_failures, last_compacted_at
+
+
+def telemetry_event(root, event, outcome="unknown", failure_type="none", command="manual", max_events=DEFAULT_MAX_TELEMETRY_EVENTS):
+    max_events = _validate_max_events(max_events)
+    if event not in TELEMETRY_ALLOWED_EVENTS or outcome not in TELEMETRY_ALLOWED_OUTCOMES or failure_type not in TELEMETRY_ALLOWED_FAILURES:
+        raise ValueError("遥测事件、结果或失败类型不在允许集合中")
+    root, event_path, meta_path = _telemetry_paths(root)
+    event_path.parent.mkdir(parents=True, exist_ok=True)
+    if not event_path.is_file() and meta_path.is_file():
+        meta_path.unlink(missing_ok=True)
+    events, raw_lines = _read_telemetry_events(event_path)
+    prev_truncated, archived_failures, last_compacted_at = _read_telemetry_meta(meta_path)
+    manifest = package_manifest(root)
+    item = {
+        "event": event,
+        "skill": manifest.get("name", root.name),
+        "version": manifest.get("version", ""),
+        "source": "manual",
+        "command": command,
+        "outcome": outcome,
+        "failure_type": failure_type,
+        "timestamp": utc_now(),
+    }
+    events.append(item)
+    overflow = max(0, len(events) - max_events)
+    compacted = overflow > 0 or (raw_lines + 1 > max_events)
+    if compacted:
+        dropped = events[:overflow]
+        retained = events[-max_events:]
+        for dropped_item in dropped:
+            failure = dropped_item.get("failure_type", "none")
+            if isinstance(failure, str) and failure and failure != "none":
+                archived_failures[failure] = archived_failures.get(failure, 0) + 1
+        truncated_total = prev_truncated + overflow
+        payload = "".join(json.dumps(entry, ensure_ascii=False) + "\n" for entry in retained)
+        _atomic_write_text(event_path, payload)
+        if truncated_total > 0 or meta_path.is_file():
+            meta = {
+                "schema_version": "1.0",
+                "max_events": max_events,
+                "retained_events": len(retained),
+                "truncated_events": truncated_total,
+                "archived_failures": archived_failures,
+                "last_compacted_at": utc_now(),
+            }
+            _atomic_write_text(meta_path, json.dumps(meta, ensure_ascii=False, indent=2) + "\n")
+    else:
+        retained = events
+        truncated_total = prev_truncated
+        with event_path.open("a", encoding="utf-8", newline="\n") as handle:
+            handle.write(json.dumps(item, ensure_ascii=False) + "\n")
+        if meta_path.is_file():
+            meta = {
+                "schema_version": "1.0",
+                "max_events": max_events,
+                "retained_events": len(retained),
+                "truncated_events": truncated_total,
+                "archived_failures": archived_failures,
+                "last_compacted_at": last_compacted_at,
+            }
+            _atomic_write_text(meta_path, json.dumps(meta, ensure_ascii=False, indent=2) + "\n")
+    return {
+        "ok": True,
+        "event_path": str(event_path),
+        "recorded_fields": sorted(item),
+        "retained_events": len(retained),
+        "max_events": max_events,
+        "truncated_events": truncated_total,
+        "compacted": compacted,
+        "privacy": "metadata-only",
+    }
+
+
+def drift_report(root, max_events=DEFAULT_MAX_TELEMETRY_EVENTS):
+    max_events = _validate_max_events(max_events)
+    root, event_path, meta_path = _telemetry_paths(root)
+    events, _raw_lines = _read_telemetry_events(event_path)
+    prev_truncated, archived_failures, _last = _read_telemetry_meta(meta_path) if event_path.is_file() else (0, {}, None)
+    overflow = max(0, len(events) - max_events)
+    if overflow > 0:
+        for dropped_item in events[:overflow]:
+            failure = dropped_item.get("failure_type", "none")
+            if isinstance(failure, str) and failure and failure != "none":
+                archived_failures[failure] = archived_failures.get(failure, 0) + 1
+    window = events[-max_events:]
     failures = {}
-    for item in events:
+    for item in window:
         failure = item.get("failure_type", "none")
-        if failure != "none":
+        if isinstance(failure, str) and failure and failure != "none":
             failures[failure] = failures.get(failure, 0) + 1
-    result = {"ok": True, "status": "no-data" if not events else "drift" if failures else "healthy", "events": len(events), "failures": failures, "privacy": "metadata-only;原始事件不进入分发包", "evidence_status": "local-aggregate"}
+    truncated_total = prev_truncated + overflow
+    result = {
+        "ok": True,
+        "status": "no-data" if not window else "drift" if failures else "healthy",
+        "events": len(window),
+        "retained_events": len(window),
+        "window_limit": max_events,
+        "truncated_events": truncated_total,
+        "total_recorded_events": len(window) + truncated_total,
+        "failures": failures,
+        "archived_failures": archived_failures,
+        "privacy": "metadata-only;原始事件不进入分发包",
+        "evidence_status": "local-aggregate",
+    }
     return write_report(root, "adoption_drift", result, "采用与漂移报告")
 
 
