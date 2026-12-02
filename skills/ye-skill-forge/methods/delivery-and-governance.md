@@ -13,7 +13,7 @@
 | `library` | `distribution` | 共享基础设施：增加 Skill IR、分发注册审计、安全归档、安装模拟与升级检查；`release-check` 默认严格模式 |
 | `governed` | `distribution` | 高权限/合规/外部发布：在 `library` 基础上增加权限策略审查、回滚账本与严格发布阻断 |
 
-- 综合 `review` 只输出一份 `reports/review.json` 与 `review.md`（子检查与多 Skill 包的 Router/子组件结果嵌入 JSON，子组件自动继承包根 `security/permission_policy.json`）；只读审查用 `--no-report`。
+- 综合 `review` 只输出一份 `reports/review.json` 与 `review.md`，并将子检查及多 Skill 包的 Router/子组件结果嵌入其中；子组件自动继承包根的 `security/permission_policy.json`。只读审查加 `--no-report`。
 - 静态门禁的 `checked` 与 `decision: pass` 仅表示所选静态/契约检查完成，语义与行为证据口径见 [review-and-verification.md](review-and-verification.md)。
 
 ## 2. 默认通用交付与按需应用适配
@@ -41,7 +41,7 @@ python <ENGINE_ROOT>/scripts/ye.py upgrade-check <target> --previous <prev-manif
 python <ENGINE_ROOT>/scripts/ye.py release-check <target> --package-dir dist [--strict]
 ```
 
-- **信任与打包卫生**：`trust` 通过 Python AST 扫描 `.py` 脚本能力（含多导入、别名、局部别名重绑、`getattr`/动态导入、`Path.open`、`shutil` 等）及去注释模式扫描常见非 Python 脚本（`.sh/.ps1/.js/.ts` 等），并核验 `security/permission_policy.json` 语义（被 `deny` 的能力及 `default: deny` 下未声明能力直接阻断，其余未声明能力告警）。疑似密钥/私钥在源码、脚本或 `.env.example` 非占位值中均阻断编译与打包。
-- **分发排除边界**：`compile` 与 `package` 默认排除 `reports/`、`dist/`、`.ye/`、`.git/`、`tests/`、虚拟环境、编辑器状态与私有 `.env*`（保留已扫描的 `.env.example/sample/template`；确需随包带测试时显式传 `--include-tests`）。`ye.py package` 默认先做结构校验（含单 Skill 未声明嵌套 `SKILL.md` 检查），可用 `--no-zip` 仅校验不写归档。
-- **安装模拟与许可证**：`install-simulate` 在临时目录解压并验证路径安全与完整结构（单 Skill 拒绝多个活动 `SKILL.md`，示例须保持 `SKILL.example.md`；多 Skill 包验证整包、路由与交接）。分发 Ye 自身时自动携带仓库根 `LICENSE`，用户创建的 Skill 不继承该许可证。
+- **信任与打包卫生**：`trust` 用 Python AST 扫描 `.py` 脚本能力（覆盖多导入、别名重绑、`getattr`/动态导入、`Path.open`、`shutil` 等），并去注释扫描常见脚本（`.sh/.ps1/.js/.ts` 等）。同时核验 `security/permission_policy.json`：`deny` 能力及 `default: deny` 下的未声明能力直接阻断，其余未声明能力告警。源码、脚本或 `.env.example` 非占位值中检出疑似密钥/私钥时，直接阻断编译与打包。
+- **分发排除边界**：`compile` 与 `package` 默认排除 `reports/`、`dist/`、`.ye/`、`.git/`、`tests/`、虚拟环境、编辑器状态与私有 `.env*`，仅保留已扫描的 `.env.example/sample/template`；确需携带测试时显式传 `--include-tests`。`ye.py package` 默认先做结构校验（含单 Skill 未声明嵌套 `SKILL.md` 检查），传 `--no-zip` 可只校验不写归档。
+- **安装模拟与许可证**：`install-simulate` 在临时目录解压并校验路径安全与完整结构——单 Skill 拒绝多个活动 `SKILL.md`（示例须保持 `SKILL.example.md`），多 Skill 包校验整包、路由与交接。分发 Ye 自身时自动携带仓库根 `LICENSE`，用户创建的 Skill 不继承该许可证。
 - **升级与发布预检**：`upgrade-check` 支持标准 SemVer 2.0.0（含预发布版本如 `2.6.0-rc.1 < 2.6.0`），删除目标平台要求至少提升 major 版本。`release-check` 固定使用 `distribution` 深度；审查阻断或严格模式存在 warning 时直接中止，不再生成发布归档。

@@ -9,7 +9,7 @@ CLI 结构校验只证明文件可读，不能判断指令能否达成用户结�
 | 维度 | 重点检查 |
 | --- | --- |
 | 职责与路由 | 合法任务被拒、相邻任务误接、新增能力偏移原职责 |
-| 决策与反补丁 | 规则矛盾、形容词空话、示例违背正文、靠警告/免责话术掩盖信息流缺陷、伪负面约束未通过删除反事实测试 |
+| 决策与表达 | 规则矛盾、空泛形容词、示例违背正文、用警告或免责话术掩盖流程缺陷、伪负面约束未通过反事实检验、过度压缩（黑话堆砌或嵌套长句）导致人机难懂 |
 | 前置条件与交接 | 缺失输入未拦截、阶段产物缺失仍继续、多阶段隐式依赖对话记忆、相对路径基准错误 |
 | 上下文与状态成本 | 主入口过肿、L3 缺少加载条件、多处重复规则、持久化状态无界膨胀或脚本 stdout 倾倒大体积日志 |
 | 完整性与自由度 | 借“第一版”省略已知必需分支、对开放任务强加死板章节、为迎合静态检查器加括号/空章节 |
@@ -31,7 +31,7 @@ CLI 结构校验只证明文件可读，不能判断指令能否达成用户结�
 ## 3. 版本 2 行为证据、同案例比较与样本外泛化
 
 1. **先固定完整 `suite`，再执行**：包含正常、缺输入、近邻边界、保留成功例与**样本外新输入**（改变表面措辞或关键条件，确认机制真正泛化而非记住开发样例）。多 Skill 包另加歧义路由、复合序列与前置失败案例。
-2. **完整记录分母（推荐 Schema v2）**：为 `suite` 每个 `id` 记录 `passed`、`failed` 或 `not-run`（已运行写实际 `observed`，未运行写 `reason`），同时记录 `environment`（`client` / `model`）和 `judge_mode`（`human-review / model-replay / same-context-agent / client-smoke`）。不得删除失败或未执行项，不得运行后篡改 `input`/`expected`。
+2. **完整记录分母（推荐 Schema v2）**：为 `suite` 中每个 `id` 记录 `passed`、`failed` 或 `not-run`；已运行填实际 `observed`，未运行填 `reason`，并附 `environment`（`client` / `model`）与 `judge_mode`（`human-review / model-replay / same-context-agent / client-smoke`）。不得删除失败或未执行项，也不得运行后篡改 `input` / `expected`。
 3. **验证与比较边界**：
    - `behavior-evidence` 返回 `ok: true` 仅表示记录结构有效且绑定当前源摘要；`behavior_verified: true` 才表示全部计划案例已执行且通过。有效失败记录会阻断 `review` 行为门禁；源树变动后旧证据自动失效。
    - `behavior-compare` 要求相同 v2 `suite`、相同 `environment` 与 `judge_mode` 且无 `not-run`，逐项列出 `fixed` 与 `regressed`（即使总通过率相同也暴露退化）。主观质量优先匿名 A/B，无条件时如实声明局限。
