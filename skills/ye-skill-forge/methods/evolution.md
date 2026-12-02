@@ -30,7 +30,7 @@
 }
 ```
 
-`replay.json` 须绑定 `source_sha256`、`candidate_sha256` 与合法 `judge_mode`（`human-review / model-replay / same-context-agent / client-smoke`），并覆盖 `observed-failure`、`near-neighbor`（有 `preserved_behaviors` 时另须 `preserved-success`）；每个案例须全部通过且无 `status`/`passed` 矛盾：
+`replay.json` 须绑定 `source_sha256`、`candidate_sha256` 与合法 `judge_mode`（枚举见 [review-and-verification.md](review-and-verification.md)），并覆盖 `observed-failure`、`near-neighbor`（有 `preserved_behaviors` 时另须 `preserved-success`）；每个案例须全部通过且无 `status`/`passed` 矛盾：
 
 ```json
 {

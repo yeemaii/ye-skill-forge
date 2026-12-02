@@ -14,15 +14,22 @@ import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-from core.skill_utils import is_within, load_skill, validate_skill
+from core.skill_utils import (
+    ENV_TEMPLATES,
+    GENERATED_DIRS,
+    LOCAL_FILES,
+    extract_markdown_headings,
+    is_within,
+    iter_source_files,
+    load_skill,
+    match_contract_section,
+    validate_skill,
+)
 from core.adapters import TARGETS, TARGET_ALIASES, adapt_target
 from core.behavior import summarize_evidence
-from core.package import read_skill_manifest
+from core.package import handoff_check, package_children, read_skill_manifest, route_eval, validate_package
 
 
-GENERATED_DIRS = {"reports", "dist", ".git", "__pycache__", ".codex", ".ye", ".venv", "venv", "env", ".pytest_cache", ".mypy_cache", ".idea", ".vscode"}
-LOCAL_FILES = {".DS_Store", "Thumbs.db", "desktop.ini", ".coverage"}
-ENV_TEMPLATES = {".env.example", ".env.sample", ".env.template"}
 SECRET_PATTERNS = (
     re.compile(r"(?i)(api[_-]?key|secret|token|password)[\"']?\s*[:=]\s*[\"'][^\"'\r\n]{8,}[\"']"),
     re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----"),
@@ -133,21 +140,6 @@ def is_skill_package(root):
     return package_manifest(root).get("package_type") in ("skill-package", "skill-family")
 
 
-def iter_source_files(root):
-    root = Path(root).resolve()
-    for path in root.rglob("*"):
-        if not path.is_file():
-            continue
-        rel = path.relative_to(root)
-        if any(part in GENERATED_DIRS or part.endswith(".pyc") for part in rel.parts):
-            continue
-        if rel.name in LOCAL_FILES or ((rel.name == ".env" or rel.name.startswith(".env.")) and rel.name not in ENV_TEMPLATES):
-            continue
-        if path.is_symlink() or root not in path.resolve().parents:
-            raise ValueError(f"源文件不能通过链接超出包边界: {rel}")
-        yield path, rel
-
-
 def tree_sha256(root):
     digest = hashlib.sha256()
     entries = []
@@ -185,7 +177,6 @@ def build_skill_ir(root):
     root = Path(root).resolve()
     manifest = package_manifest(root)
     if is_skill_package(root):
-        from core.package import package_children, validate_package
         if not validate_package(root)["ok"]:
             raise ValueError("SkillPackage 结构无效，先运行 package-validate")
         children = package_children(root, manifest)
@@ -200,7 +191,7 @@ def build_skill_ir(root):
             "risk": {"maturity_tier": manifest.get("maturity_tier", "scaffold"), "target_platforms": manifest.get("target_platforms", ["generic"])},
         }
     root, skill_file, metadata, _frontmatter, body = load_skill(root)
-    headings = [line.lstrip("#").strip() for line in body.splitlines() if line.startswith("#")]
+    headings = extract_markdown_headings(body)
     eval_files = [p.relative_to(root).as_posix() for p in (root / "evals").rglob("*") if p.is_file()] if (root / "evals").is_dir() else []
     scripts = [p.relative_to(root).as_posix() for p in (root / "scripts").glob("*.py")] if (root / "scripts").is_dir() else []
     manifest = package_manifest(root)
@@ -213,23 +204,9 @@ def build_skill_ir(root):
         "identity": {"name": metadata.get("name"), "description": metadata.get("description", "")},
         "contract": {
             "headings": headings,
-            "has_workflow": any(
-                "workflow" in h.lower()
-                or any(term in h for term in ("流程", "生命周期", "工作流", "工作模式", "工作方式", "步骤", "创建", "方法", "做法", "执行"))
-                for h in headings
-            ),
-            "has_input_output": any(
-                "input" in h.lower()
-                or "output" in h.lower()
-                or any(term in h for term in ("输入", "输出", "交付", "契约", "产物", "材料"))
-                for h in headings
-            ),
-            "has_boundaries": any(
-                "bound" in h.lower()
-                or "scope" in h.lower()
-                or any(term in h for term in ("范围", "边界", "非目标", "门禁", "限制", "触发", "适用"))
-                for h in headings
-            ),
+            "has_workflow": match_contract_section(headings, "workflow"),
+            "has_input_output": match_contract_section(headings, "input-output"),
+            "has_boundaries": match_contract_section(headings, "boundaries"),
             "has_root_problem": bool(design.get("root_problem")),
             "has_routing_boundary": bool(design.get("triggers") or design.get("near_neighbors")),
             "has_success_signals": bool(design.get("success_signals")),
@@ -868,7 +845,6 @@ def compile_targets(root, output_dir=None, targets=None, *, include_tests=False)
         raise ValueError(f"未知目标: {', '.join(invalid)}")
     manifest = package_manifest(root)
     if is_skill_package(root):
-        from core.package import validate_package
         validation = validate_package(root)
         if not validation["ok"]:
             raise ValueError("SkillPackage 结构无效，先运行 package-validate")
@@ -916,7 +892,6 @@ def package_skill(root, output_dir=None, make_zip=True, *, validate_structure=Fa
         raise ValueError(f"信任扫描发现阻断项（{codes or 'trust-block'}）；拒绝打包")
     sources = _distribution_files(root, include_tests=include_tests)
     if is_skill_package(root):
-        from core.package import validate_package
         pkg_validation = validate_package(root)
         structure_ok = bool(pkg_validation["ok"])
         structure_findings = pkg_validation.get("findings", [])
@@ -985,7 +960,6 @@ def install_simulate(root, package_dir):
                     return write_report(root, "install_simulation", {"ok": False, "error": f"路径穿越: {info.filename}", "evidence_status": "executed"}, "安装模拟")
             handle.extractall(temp_root)
         if is_skill_package(temp_root):
-            from core.package import validate_package, route_eval, handoff_check
             validation = validate_package(temp_root)
             routes = route_eval(temp_root)
             handoff = handoff_check(temp_root)

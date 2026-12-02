@@ -9,11 +9,10 @@ import tempfile
 from pathlib import Path, PureWindowsPath
 from typing import Any, Dict, List
 
-from core.skill_utils import is_within, load_skill, validate_skill
+from core.skill_utils import NAME_PATTERN, is_within, iter_source_files, load_skill, validate_skill
 
 
 PACKAGE_SCHEMA_VERSION = "1.0"
-NAME_PATTERN = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 ROUTE_ACTIONS = {"out-of-scope", "clarify"}
 
 
@@ -158,7 +157,6 @@ def validate_package(package_path: str | Path) -> Dict[str, Any]:
     if "shared" not in manifest:
         findings.append({"severity": "warning", "code": "shared-contract", "message": "未声明 shared 资源边界；共享知识应显式列出"})
     # Check the same source boundary as packaging, excluding local builds/state.
-    from core.lifecycle import iter_source_files
     allowed_entries = {root / "SKILL.md", router_root / "SKILL.md"}
     allowed_entries.update(Path(child["absolute_path"]) / "SKILL.md" for child in children)
     try:

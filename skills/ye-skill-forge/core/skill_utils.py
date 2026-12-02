@@ -10,6 +10,15 @@ import yaml
 NAME_PATTERN = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 MATURITY_TIERS = {"scaffold", "production", "library", "governed"}
 LARGE_ENTRYPOINT_TOKEN_LIMIT = 4000
+GENERATED_DIRS = {"reports", "dist", ".git", "__pycache__", ".codex", ".ye", ".venv", "venv", "env", ".pytest_cache", ".mypy_cache", ".idea", ".vscode"}
+LOCAL_FILES = {".DS_Store", "Thumbs.db", "desktop.ini", ".coverage"}
+ENV_TEMPLATES = {".env.example", ".env.sample", ".env.template"}
+CONTRACT_SECTION_TERMS = {
+    "workflow": ("workflow", "工作流", "流程", "步骤", "生命周期", "做法", "执行", "方法", "处理", "工作模式", "工作方式", "创建"),
+    "input-output": ("input", "output", "输入", "输出", "交付", "契约", "产物", "格式", "材料"),
+    "boundaries": ("bound", "scope", "exclusion", "边界", "范围", "非目标", "门禁", "适用", "限制", "触发", "不适用"),
+    "verification": ("quality", "verif", "validation", "check", "done", "success", "质量", "验证", "检查", "证据", "完成标准", "完成条件", "验收", "核对", "成功"),
+}
 FRONTMATTER_PATTERN = re.compile(
     r"\A---[ \t]*\r?\n(?P<yaml>.*?)\r?\n---[ \t]*(?:\r?\n|\Z)",
     re.DOTALL,
@@ -240,3 +249,30 @@ def is_within(path, parent):
         return True
     except ValueError:
         return False
+
+
+def iter_source_files(root):
+    """Yield (absolute_path, relative_path) for package source files inside root."""
+    root = Path(root).resolve()
+    for path in root.rglob("*"):
+        if not path.is_file():
+            continue
+        rel = path.relative_to(root)
+        if any(part in GENERATED_DIRS or part.endswith(".pyc") for part in rel.parts):
+            continue
+        if rel.name in LOCAL_FILES or ((rel.name == ".env" or rel.name.startswith(".env.")) and rel.name not in ENV_TEMPLATES):
+            continue
+        if path.is_symlink() or root not in path.resolve().parents:
+            raise ValueError(f"源文件不能通过链接超出包边界: {rel}")
+        yield path, rel
+
+
+def extract_markdown_headings(body):
+    """Extract markdown heading texts from a SKILL.md body."""
+    return [heading.strip() for heading in re.findall(r"(?m)^#{1,6}[ \t]+(.+)$", body)]
+
+
+def match_contract_section(headings, area):
+    """Return whether any extracted heading matches the canonical contract section area."""
+    terms = CONTRACT_SECTION_TERMS[area]
+    return any(term in heading.lower() for heading in headings for term in terms)

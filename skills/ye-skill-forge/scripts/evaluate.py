@@ -3,7 +3,6 @@
 
 import argparse
 import json
-import re
 import sys
 from pathlib import Path
 
@@ -12,14 +11,14 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from core.cli import configure_console
-from core.skill_utils import load_skill, validate_skill
+from core.skill_utils import extract_markdown_headings, load_skill, match_contract_section, validate_skill
 
 
 RUBRIC = (
-    ("workflow", re.compile(r"(?im)^#{1,6} .*?(workflow|工作流|流程|步骤|生命周期|做法|执行|方法|处理|工作模式|工作方式|创建)"), "Add a concise, ordered workflow."),
-    ("input-output", re.compile(r"(?im)^#{1,6} .*?(input|output|输入|输出|交付|契约|产物|格式|材料)"), "Define accepted inputs and the required output."),
-    ("boundaries", re.compile(r"(?im)^#{1,6} .*?(boundar|scope|exclusion|边界|范围|非目标|门禁|适用|限制|触发|不适用)"), "State nearby requests that should remain out of scope."),
-    ("verification", re.compile(r"(?im)^#{1,6} .*?(quality|verif|validation|check|done|success|质量|验证|检查|证据|完成标准|完成条件|验收|核对|成功)"), "Describe observable quality checks and recovery steps."),
+    ("workflow", "Add a concise, ordered workflow."),
+    ("input-output", "Define accepted inputs and the required output."),
+    ("boundaries", "State nearby requests that should remain out of scope."),
+    ("verification", "Describe observable quality checks and recovery steps."),
 )
 
 
@@ -31,14 +30,15 @@ def evaluate_skill(skill_path):
         return {"ok": False, "path": str(skill_path), "structural_findings": findings, "checklist": [], "manual_review": [], "evidence_status": "static-checklist"}
 
     description = metadata.get("description", "")
+    headings = extract_markdown_headings(body)
     checklist = [{
         "area": "description",
         "status": "pass" if isinstance(description, str) and len(description.strip()) >= 20 else "review",
         "evidence": f"{len(description.strip()) if isinstance(description, str) else 0} characters",
         "suggestion": "Describe the recurring job and recognizable trigger cases." if not isinstance(description, str) or len(description.strip()) < 20 else "Check semantic clarity and nearby-skill overlap manually.",
     }]
-    for area, pattern, suggestion in RUBRIC:
-        matched = bool(pattern.search(body))
+    for area, suggestion in RUBRIC:
+        matched = match_contract_section(headings, area)
         checklist.append({
             "area": area,
             "status": "pass" if matched else "review",

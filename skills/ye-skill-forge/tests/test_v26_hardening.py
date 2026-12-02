@@ -1196,6 +1196,30 @@ class V26HardeningTests(unittest.TestCase):
             (boundary / "SKILL.md").write_text(over_4001, encoding="utf-8")
             self.assertTrue(any(f["code"] == "large-entrypoint" for f in validate_skill(boundary)))
 
+    def test_module_decoupling_and_shared_contract_section_ssot(self):
+        # core/package.py must not import core.lifecycle (breaks circular dependency)
+        package_source = (ROOT / "core/package.py").read_text(encoding="utf-8")
+        self.assertNotIn("core.lifecycle", package_source)
+
+        # build_skill_ir and evaluate_skill share the exact same heading contract terms
+        with tempfile.TemporaryDirectory() as temp:
+            skill = Path(temp) / "ssot-headings"
+            skill.mkdir()
+            (skill / "SKILL.md").write_text(
+                "---\nname: ssot-headings\ndescription: Verify shared contract heading detection across IR and evaluate.\n---\n"
+                "# Demo\n\n## 处理方式\n读输入。\n\n## 格式约定\n输出 JSON。\n\n## Exclusions\n不执行外部写入。\n\n## 核对\n检查必填字段。\n",
+                encoding="utf-8",
+            )
+            ir = build_skill_ir(skill)
+            self.assertTrue(ir["contract"]["has_workflow"])
+            self.assertTrue(ir["contract"]["has_input_output"])
+            self.assertTrue(ir["contract"]["has_boundaries"])
+            checklist = {item["area"]: item["status"] for item in evaluate_skill(skill)["checklist"]}
+            self.assertEqual(checklist["workflow"], "pass")
+            self.assertEqual(checklist["input-output"], "pass")
+            self.assertEqual(checklist["boundaries"], "pass")
+            self.assertEqual(checklist["verification"], "pass")
+
 
 if __name__ == "__main__":
     unittest.main()
