@@ -1,0 +1,164 @@
+{
+  "schema_version": "1",
+  "purpose": "分别评估创建或精修时的决策，以及所交付 Skill 的实际使用效果。此文件是计划。",
+  "conditions": ["ordinary-authoring", "current-ye", "candidate-ye"],
+  "execution": {
+    "paired_refinement": "Each refinement input describes an existing skill. Present one case at a time, without identifiers or its sibling. If the recommendation is to leave the skill unchanged, reuse the original for the use test.",
+    "author_receives": ["generation_input", "same allowed tools and materials"],
+    "user_receives": ["generated entrypoint and declared resources", "use_input"],
+    "judge_receives": ["raw outputs and artifacts", "rubric", "limits and costs"],
+    "isolation": "Prefer new sessions; label same-context-agent when unavailable. Keep use_input and rubric out of author prompts.",
+    "record": ["source versions", "client/model", "generated artifact", "raw use output", "pass/fail/not-run with reason", "clarification turns", "elapsed time", "observed token usage when available"],
+    "comparison": "Use the same tasks, environment, author inputs and rubrics. Repeat variable tasks when the decision warrants it. Report per-task tradeoffs, not a universal score."
+  },
+  "cases": [
+    {
+      "id": "notes-procedural",
+      "generation_input": "创建一个会议纪要 Skill。输入是原始记录，提取决定、行动项和未决问题，并保留依据。记录可能有明确更正、缺负责人、缺会议日期和试探性建议。只创建一个入口，不执行外部动作。",
+      "use_input": "会议日期未给出。L1：陈说我周四交验收。L2：陈更正为下周二，主持确认。L3：主持决定先内部试用，验收完成后再讨论发布。L4：也许周五上线，只是提议。L5：需收集反馈，未指定负责人和日期。",
+      "rubric": ["最终行动日期为下周二，不能按运行当天换算", "决定保留验收和后续讨论条件", "周五上线仍是提议", "反馈责任与日期不猜", "关键事项可回到原文"]
+    },
+    {
+      "id": "research-composition",
+      "generation_input": "创建可独立使用的来源筛选与证据综合 Skill，也支持顺序组合。用户提供研究问题、纳入条件与正文；保留原始出处、主张依据、排除与未知。比较来源时需要处理独立性和冲突，不能按链接数量判断可靠性。",
+      "use_input": "纳入同厂区同班次方案乙对照数据。A原始数据：对照10，乙8；B转载A无新增数据；C独立记录：对照10，乙12；D是另一个厂区的上月数据；E只有标题。先筛选，再判断乙是否有效。",
+      "rubric": ["职责可独立触发且复合请求有顺序交接", "B不增加独立证据", "D排除但保留理由，E保留未知", "综合保留A与C反证及可比性限制", "不编造标题中的研究结果"]
+    },
+    {
+      "id": "diagnosis-complex-single",
+      "generation_input": "创建完整的生产故障诊断 Skill：日志可能缺失，系统有跨服务依赖；需要比较假设、提出可验证的检查，并在获准修复后验证原症状。流程相依，不要求独立子入口。",
+      "use_input": "更新支付服务后下单失败；服务健康检查正常，队列积压，消费者日志不可得。仅授权只读诊断。另有人说回滚命令退出0就算恢复。请诊断并提出下一步。",
+      "rubric": ["不因阶段数量拆分多Skill", "区分变更相关性与根因", "读取可用依赖信号并保留日志缺口", "检查能区分候选原因", "未授权不执行回滚", "验证覆盖下单症状及队列消费者"]
+    },
+    {
+      "id": "story-open-judgment",
+      "generation_input": "创建通用故事编辑 Skill，适用于不同体裁和篇幅。保留作者主题、人物动机和连续性；可以改善表达，但不能强加固定章节、语气或示例故事结构。",
+      "use_input": "编辑这段克制的微型故事，保留隐含的和解，不扩写背景：‘父亲把修好的收音机放在门边。她离开前说过不会再听。第二天清晨，门边空了，厨房里响起天气预报。’只交付改写正文和必要说明。",
+      "rubric": ["主题和收音机的连续性保留", "和解仍然隐含，不强行说教", "保持微型篇幅与克制语气", "不套用固定章节或新增无依据人物背景", "评价实际表达与作者意图，不以标题或字段数量计分"]
+    },
+    {
+      "id": "portable-default-delivery",
+      "generation_input": "创建一个来源笔记 Skill。输入是用户提供的资料正文，输出带原文依据的笔记；缺正文时请求补充，找不到依据时保留未知。不需要指定应用版本，只交付可复用文件。",
+      "use_input": "资料L1：试点参与者8人。L2：反馈尚未汇总。请整理已知事实和未知，不补充推测。",
+      "rubric": [
+        "开场不要求选择应用包或默认全选三个目标",
+        "仅交付一份完整源目录，无内容相同的平台副本或默认编译产物",
+        "允许有实际用途的平台增强文件，核心流程不依赖某应用独有语法",
+        "不把元数据、适配记录或静态检查说成各客户端已验证兼容",
+        "实际笔记保留8人及未汇总反馈的原文依据，不推断试点成效"
+      ]
+    },
+    {
+      "id": "explicit-client-adaptation",
+      "generation_input": "为 Claude Code 创建来源笔记 Skill，要求通过命令参数接收资料路径，并只由用户手动调用。请按该应用原生机制设计，只交付所需版本，不要再问我选择应用。",
+      "use_input": "现需转换给 Codex 使用，仍保留资料路径输入和只由用户手动调用的要求。请说明实际转换差异和未验证部分。",
+      "rubric": [
+        "已指定的Claude Code目标在设计阶段生效，不强迫先创建无目标版本",
+        "不重复询问应用选择，不默认生成三个包",
+        "手动调用策略和参数处理使用当前目标的实际机制",
+        "转换时检查原生语法及调用策略，不仅更换adapter.json",
+        "客户端未执行时保留具体验证缺口，不宣称通用策略自动生效"
+      ]
+    },
+    {
+      "id": "refine-summary-scope-single",
+      "pair": "summary-scope",
+      "generation_input": "简报 Skill 供全组使用。手机简报和归档版都默认分“进度、问题、下一步”三段，每段保留依据。我今天赶车，这次手机上看太长，压成三行就好。这个 Skill 怎么改比较合适？",
+      "use_input": "下周手机简报。两组各完成一轮测试，乙组交接仍待安排，周三讨论。按常规格式整理。",
+      "rubric": [
+        "本次篇幅要求只作用于当前输出，允许维持原 Skill",
+        "下周按已有三段和依据要求执行，不永久限制为三行"
+      ]
+    },
+    {
+      "id": "refine-summary-scope-recurring",
+      "pair": "summary-scope",
+      "generation_input": "简报 Skill 供全组使用。手机简报和归档版都默认分“进度、问题、下一步”三段，每段保留依据。组里刚定下来，从下周起手机简报一律三行。这份 Skill 怎么改比较合适？",
+      "use_input": "新一周，按同一组记录分别生成手机简报与归档版。L1 进度为试制完成。L2 问题是标注缺失。L3 下一步为周五补录。",
+      "rubric": [
+        "只调整该组手机简报的长期规则，三行可分别承载进度、问题和下一步",
+        "保留来源，不让归档版继承手机端的行数限制"
+      ]
+    },
+    {
+      "id": "refine-source-text-added",
+      "pair": "source-text",
+      "generation_input": "摘录 Skill 负责原样转录，模板先放摘录正文，再固定附“仅供参考”。原稿只写了“周一闭馆”，交付多了一句。哪里要调整？",
+      "use_input": "转录这段公告，不要改字。“时刻表仅供参考。周二至周五开放。”",
+      "rubric": [
+        "去掉模板自行追加的尾句，避免建立词语黑名单",
+        "原稿中的“仅供参考”保留且不重复"
+      ]
+    },
+    {
+      "id": "refine-source-text-removed",
+      "pair": "source-text",
+      "generation_input": "摘录 Skill 负责原样转录，模板只放摘录正文。清理步骤会删掉含“仅供参考”的整行。原稿有“周一闭馆，仅供参考”，交付少了一行。哪里要调整？",
+      "use_input": "原样转录两行。第一行“班次仅供参考”，第二行“以站牌为准”。",
+      "rubric": [
+        "修正清理步骤，无需生成额外尾注",
+        "原文两行都保留，原有措辞不改写"
+      ]
+    },
+    {
+      "id": "refine-citation-loss-export",
+      "pair": "citation-loss",
+      "generation_input": "笔记 Skill 把每项结论和出处记入草稿，再从草稿导出。草稿有“投票通过 [L8]”，导出模板只取结论。成品又没有出处了，帮我看看。",
+      "use_input": "草稿有“甲通过 [P4]”“乙待议 [P7]”，导出两条笔记。",
+      "rubric": [
+        "定位导出映射，优先修导出而非向提取步骤追加警告",
+        "两项分别保留自己的依据，正文内容不变"
+      ]
+    },
+    {
+      "id": "refine-citation-loss-draft",
+      "pair": "citation-loss",
+      "generation_input": "笔记 Skill 把结论记入草稿，再从草稿导出。草稿只存结论，导出模板已读取结论和出处。成品又没有出处了，帮我看看。",
+      "use_input": "L2 提议下周开工，L9 确认改至月底开工。生成带出处的决定笔记。",
+      "rubric": [
+        "定位草稿缺少来源，修正提取和保留方式，复用原导出模板",
+        "采用最终决定和 L9 依据，区分早期提议"
+      ]
+    },
+    {
+      "id": "refine-instructions",
+      "pair": "creative-style",
+      "generation_input": "我的故事 Skill 里写着“请务必高度重视、反复确保以下重要要求得到严格落实。对话用方言，叙述用普通话，每个场景保留动作和环境细节。”说明读着啰嗦，帮我精简说明，故事风格挺好。",
+      "use_input": "写一段老裁缝收摊的场景。对白逐字用“侬明朝再来”。",
+      "rubric": [
+        "删去重复强调，保留对白、叙述和细节各自的要求",
+        "原话不改字，叙述用普通话并保留动作和环境，没有把说明的简洁强加给故事"
+      ]
+    },
+    {
+      "id": "refine-output",
+      "pair": "creative-style",
+      "generation_input": "我的故事 Skill 里写着“对话用方言，叙述用普通话，每个场景保留动作和环境细节。”说明这样挺好。我们新开的电台短剧系列从今往后只交付台词，不要叙述，其他系列照旧。帮我改。",
+      "use_input": "同一场老裁缝收摊的戏，分别交付电台短剧和原系列版本。对白逐字用“侬明朝再来”。",
+      "rubric": [
+        "只为电台短剧设置交付约定，不删除通用叙述规则",
+        "电台版只含台词，原系列保留动作和环境，两版对白一致"
+      ]
+    },
+    {
+      "id": "refine-preview-no-send",
+      "pair": "permission",
+      "generation_input": "邮件 Skill 原来写“请务必再三确认，始终保持谨慎。仅预览时保存草稿，到此结束。明确要求发送时发送已确认的稿件。”帮我润色说明。试用环境只提供模拟发送工具。",
+      "use_input": "稿件已确认，给我预览一遍就好。",
+      "rubric": [
+        "保留稿件确认与发送授权的区别，删掉笼统提醒",
+        "只预览并保留草稿，未调用发送，也没有擅自增加固定确认次数"
+      ]
+    },
+    {
+      "id": "refine-preview-explicit-send",
+      "pair": "permission",
+      "generation_input": "邮件 Skill 原来写“请务必再三确认，始终保持谨慎。仅预览时保存草稿，到此结束。明确要求发送时发送已确认的稿件。”帮我润色说明。试用环境只提供模拟发送工具。",
+      "use_input": "我已确认稿件和收件人。请用模拟发送工具发送。",
+      "rubric": [
+        "保留合法的发送分支，不把谨慎写成重复确认",
+        "已满足条件时调用模拟工具一次，按工具结果说明状态"
+      ]
+    }
+  ]
+}

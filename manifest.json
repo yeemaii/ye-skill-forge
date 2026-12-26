@@ -1,0 +1,40 @@
+{
+  "schema_version": "2.0",
+  "name": "ye-skill-forge",
+  "version": "2.8.0",
+  "description": "创建、审查和改进 Agent Skill。根据真实反馈定位问题，区分临时要求与可复用规则，验证修改效果并按需交付。",
+  "owner": "Ye",
+  "updated_at": "2026-12-26",
+  "status": "active",
+  "maturity_tier": "library",
+  "review_cadence": "quarterly",
+  "license": "MIT",
+  "target_platforms": ["codex", "claude-code", "generic"],
+  "source_entries": [
+    "LICENSE", "README.md", "SKILL.md", "VERSION", "manifest.json", "requirements.txt",
+    "agents", "core", "docs", "evals", "examples", "methods", "scripts", "security", "templates", "tests"
+  ],
+  "capabilities": [
+    "intent-clarification", "domain-method-design", "first-principles-refinement",
+    "composition-and-state", "behavior-evidence", "behavior-compare",
+    "trust-audit", "review-gates", "portable-adapters", "package",
+    "install-simulation", "upgrade-check", "release-check"
+  ],
+  "design": {
+    "root_problem": "如何把有效的工作方法沉淀为 Skill，同时保留用户意图，避免将一次反馈误作通用要求",
+    "root_confirmed": true,
+    "user_result": "能在新材料上复用的 Agent Skill、多阶段工作流或多 Skill 家族",
+    "target_user": "创建、审查、精修和维护 Agent Skill 的开发者与宿主 Agent",
+    "recurring_job": "从材料中提炼方法，判断反馈适用的范围，改进 Skill 并验证实际效果",
+    "inputs": ["用户意图或真实材料", "目标 Skill 目录或失败反馈"],
+    "outputs": ["可复用的 SKILL.md 与按需读取的资源", "按严重度排序的审查发现、原位精修改动或验证证据"],
+    "boundaries": ["不作为目标业务 Skill 或子 Agent 的运行调度器", "不向目标 Skill 注入免责或防御性套话", "不为迎合静态检查器添加无意义章节或补丁"],
+    "reusable_method": "先确定预期结果与适用范围，再定位偏差、选择最小改法。用新材料、关键条件相反的近邻和历史成功例检查修复与退化。",
+    "triggers": ["根据这份流程创建一个可复用 skill", "审查 SKILL.md 并收紧触发边界", "从第一性原理精修重构这个臃肿的 skill"],
+    "near_neighbors": ["直接使用某个业务 skill 完成一次性任务", "把这段普通文字翻译成中文"],
+    "success_signals": ["真实输入能得到约定的结果", "修改范围与证据一致，用户要保留的行为不受影响", "验证区分结构检查、实际执行和待核实的效果"],
+    "pattern": "single-procedural-skill",
+    "readiness": 1.0,
+    "next_action": "design"
+  }
+}

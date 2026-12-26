@@ -1,0 +1,4 @@
+interface:
+  display_name: "Ye Skill Forge"
+  short_description: "创建和审查 Skill，根据使用反馈判断该改哪里，验证改动效果"
+  default_prompt: "使用 $ye-skill-forge 帮我创建或改进 Skill。结合真实材料确认目标，按需修改并验证。"

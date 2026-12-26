@@ -1,0 +1,27 @@
+interface:
+  display_name: "Ye Skill Forge"
+  short_description: "创建和审查 Skill，根据使用反馈判断该改哪里，验证改动效果"
+  default_prompt: "使用 $ye-skill-forge 帮我创建或改进 Skill。结合真实材料确认目标，按需修改并验证。"
+compatibility:
+  canonical_format: "agent-skills"
+  adapter_targets:
+    - "codex"
+    - "claude-code"
+    - "generic"
+  delivery:
+    default_artifact: "portable-source"
+    target_adaptation: "on-request"
+  activation:
+    mode: "manual"
+    paths: []
+  execution:
+    context: "inline"
+    shell: "environment"
+  trust:
+    source_tier: "local"
+    remote_inline_execution: "forbid"
+    remote_metadata_policy: "allow-metadata-only"
+  degradation:
+    codex: "完整 Skill 目录和可选 openai.yaml；安装与行为需客户端复测"
+    claude-code: "完整 Skill 目录；由宿主 Agent 使用资源，原生调用需复测"
+    generic: "完整通用目录，可含平台增强文件；原生策略按宿主验证，不依赖子 Agent"

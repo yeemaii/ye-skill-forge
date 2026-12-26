@@ -20,3 +20,6 @@ dist/
 .vscode/
 .idea/
 *.swp
+
+# Local course materials
+/参考资料/
