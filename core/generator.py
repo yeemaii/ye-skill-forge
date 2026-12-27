@@ -9,6 +9,7 @@ from pathlib import Path
 
 import yaml
 
+from core.intent import build_intent_model, unique_lines
 from core.skill_utils import DRAFT_FIELDS, NAME_PATTERN, TARGET_ALIASES, TARGETS
 
 
@@ -19,7 +20,21 @@ def load_template(template_name):
     return template_path.read_text(encoding="utf-8")
 
 
-def generate_skill(skill_data, template_type="standard"):
+def _example_block(data):
+    """Choose a fence outside the literal example, preserving its whitespace."""
+    example = data.get("output_example")
+    if example is None or example == "":
+        return ""
+    text = str(example)
+    width = max((len(run) for run in re.findall(r"`+", text)), default=0)
+    fence = "`" * max(3, width + 1)
+    language = data.get("output_format_example") or "text"
+    newline = "" if text.endswith("\n") else "\n"
+    return f"{fence}{language}\n{text}{newline}{fence}"
+
+
+def generate_skill(skill_data, template_type="standard", *, intent=None):
+    intent = intent or build_intent_model(skill_data)
     template = load_template(template_type)
     workflow_steps = skill_data.get("workflow_steps", [])
     if isinstance(workflow_steps, list):
@@ -28,66 +43,37 @@ def generate_skill(skill_data, template_type="standard"):
         workflow_text = str(workflow_steps)
 
     def as_lines(value, fallback=""):
-        if isinstance(value, list):
-            cleaned = [re.sub(r"^\s*[-*]\s+", "", str(item).strip()) for item in value if str(item).strip()]
-            text = "\n".join(f"- {item}" for item in cleaned if item)
-        else:
-            raw = str(value or "").strip()
-            if raw:
-                items = [re.sub(r"^\s*[-*]\s+", "", line.strip()) for line in raw.splitlines() if line.strip()]
-                text = "\n".join(f"- {item}" for item in items if item)
-            else:
-                text = ""
-        return text.strip() or fallback
+        return "\n".join(f"- {item}" for item in unique_lines(value)) or fallback
 
     def as_inline(value, fallback=""):
-        if isinstance(value, list):
-            cleaned = [re.sub(r"^\s*[-*]\s+", "", " ".join(str(item).split())).strip() for item in value if str(item).strip()]
-            text = "；".join(item for item in cleaned if item)
-        else:
-            lines = [re.sub(r"^\s*[-*]\s+", "", " ".join(line.split())).strip() for line in str(value or "").splitlines() if line.strip()]
-            text = "；".join(line for line in lines if line)
-        return text.strip() or fallback
+        return "；".join(" ".join(item.split()) for item in unique_lines(value)) or fallback
 
-    def merged_signals(signals, quality):
-        items = []
-        for source in (signals, quality):
-            if isinstance(source, list):
-                raw_items = source
-            elif isinstance(source, str) and source.strip():
-                raw_items = source.splitlines()
-            else:
-                raw_items = []
-            for entry in raw_items:
-                cleaned = re.sub(r"^\s*[-*]\s+", "", str(entry).strip()).strip()
-                if cleaned and cleaned not in items:
-                    items.append(cleaned)
-        return items
-
-    combined_signals = merged_signals(skill_data.get("success_signals"), skill_data.get("quality_standards"))
+    combined_signals = unique_lines(intent["success_signals"], skill_data.get("quality_standards"))
+    limits = unique_lines(intent["boundaries"], intent["constraints"])
+    permissions = intent["permissions"]
+    references = unique_lines(skill_data.get("references")) if "{references}" in template else []
 
     values = {
         "{skill_name}": skill_data.get("display_name") or skill_data.get("name", "New Skill"),
-        "{job_description}": skill_data.get("job") or DRAFT_FIELDS["job"],
+        "{job_description}": intent["recurring_job"] or DRAFT_FIELDS["job"],
         "{workflow_steps}": workflow_text or DRAFT_FIELDS["workflow_steps"],
-        "{input_description}": as_inline(skill_data.get("input_description"), DRAFT_FIELDS["input_description"]),
-        "{output_format}": as_inline(skill_data.get("output_format"), DRAFT_FIELDS["output_format"]),
-        "{output_format_example}": skill_data.get("output_format_example") or "text",
-        "{output_example}": skill_data.get("output_example"),
-        "{exclusions}": as_lines(skill_data.get("exclusions") or skill_data.get("boundaries")),
-        "{references}": as_lines(skill_data.get("references")),
+        "{input_description}": as_inline(intent["inputs"], DRAFT_FIELDS["input_description"]),
+        "{output_format}": as_inline(intent["outputs"], DRAFT_FIELDS["output_format"]),
+        "{output_example}": _example_block(skill_data),
+        "{exclusions}": as_lines([item for item in limits if item not in permissions]),
+        "{references}": as_lines(references),
         "{architecture_description}": skill_data.get("architecture"),
         "{agent_definitions}": skill_data.get("agents"),
         "{configuration_options}": skill_data.get("configuration"),
         "{root_problem}": skill_data.get("root_problem"),
-        "{target_user}": skill_data.get("target_user"),
+        "{target_user}": intent["target_user"],
         "{user_result}": skill_data.get("user_result"),
-        "{reusable_method}": skill_data.get("reusable_method"),
-        "{materials}": as_inline(skill_data.get("materials")),
-        "{tools}": as_inline(skill_data.get("tools")),
-        "{permissions}": as_inline(skill_data.get("permissions")),
-        "{trigger_examples}": as_lines(skill_data.get("trigger_examples")),
-        "{near_neighbors}": as_lines(skill_data.get("near_neighbors")),
+        "{reusable_method}": skill_data.get("reusable_method") or intent["reusable_method"],
+        "{materials}": as_inline([item for item in intent["materials"] if item not in references]),
+        "{tools}": as_inline(intent["tools"]),
+        "{permissions}": as_inline(permissions),
+        "{trigger_examples}": as_lines(intent["triggers"]),
+        "{near_neighbors}": as_lines(intent["near_neighbors"]),
         "{success_signals}": as_lines(combined_signals, DRAFT_FIELDS["success_signals"]),
         "{composition_contract}": skill_data.get("composition_contract"),
     }
@@ -142,9 +128,9 @@ def generate_frontmatter(skill_data, *, version="1.0.0"):
     )
 
 
-def generate_manifest(skill_data):
+def generate_manifest(skill_data, *, intent=None):
     now = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
-    intent_model = skill_data.get("_intent_model") if isinstance(skill_data.get("_intent_model"), dict) else {}
+    intent = intent or build_intent_model(skill_data)
     targets = skill_data.get("target_platforms")
     if targets is None:
         targets = ["generic"]
@@ -154,15 +140,14 @@ def generate_manifest(skill_data):
         raise ValueError("target_platforms 必须是非空的已支持目标列表")
     targets = list(dict.fromkeys(TARGET_ALIASES.get(target, target) for target in targets))
 
-    def design_list(value):
-        if isinstance(value, (list, tuple)):
-            return list(value)
-        if value is None or not str(value).strip():
-            return []
-        return [str(value).strip()]
-
-    inputs = design_list(skill_data.get("inputs") or intent_model.get("inputs") or skill_data.get("input_description"))
-    outputs = design_list(skill_data.get("outputs") or intent_model.get("outputs") or skill_data.get("output_format"))
+    design = {key: intent[key] for key in (
+        "root_problem", "root_confirmed", "user_result", "target_user", "recurring_job",
+        "inputs", "outputs", "boundaries", "reusable_method", "materials", "tools", "permissions",
+        "evidence", "triggers", "near_neighbors", "success_signals", "constraints", "composition",
+        "assumptions", "missing", "readiness", "next_action",
+    )}
+    design["pattern"] = skill_data.get("design_pattern") or intent["design_pattern"]
+    design["tension"] = skill_data.get("tension", "")
     return {
         "schema_version": "2.0",
         "name": skill_data.get("name", ""),
@@ -179,32 +164,7 @@ def generate_manifest(skill_data):
         "target_format": "agent-skills-compatible",
         "target_platforms": targets,
         "capabilities": skill_data.get("capabilities", []),
-        "design": {
-            "root_problem": skill_data.get("root_problem") or skill_data.get("job", ""),
-            "user_result": skill_data.get("user_result") or skill_data.get("desired_result") or skill_data.get("output_format", ""),
-            "target_user": skill_data.get("target_user", ""),
-            "recurring_job": skill_data.get("recurring_job") or skill_data.get("job", ""),
-            "inputs": inputs,
-            "outputs": outputs,
-            "boundaries": skill_data.get("boundaries") or skill_data.get("exclusions", []),
-            "reusable_method": skill_data.get("reusable_method") or skill_data.get("known_good_method", ""),
-            "materials": skill_data.get("materials", []),
-            "tools": skill_data.get("tools", []),
-            "permissions": skill_data.get("permissions", []),
-            "evidence": skill_data.get("evidence", []),
-            "triggers": skill_data.get("trigger_examples", []),
-            "near_neighbors": skill_data.get("near_neighbors", []),
-            "success_signals": skill_data.get("success_signals", []),
-            "constraints": skill_data.get("constraints", []),
-            "tension": skill_data.get("tension", ""),
-            "pattern": skill_data.get("design_pattern", "single-procedural-skill"),
-            "composition": skill_data.get("composition", {}),
-            "root_confirmed": bool(intent_model.get("root_confirmed", skill_data.get("root_confirmed", False))),
-            "assumptions": intent_model.get("assumptions", []),
-            "missing": intent_model.get("missing", []),
-            "readiness": intent_model.get("readiness"),
-            "next_action": intent_model.get("next_action", "clarify"),
-        },
+        "design": design,
     }
 
 

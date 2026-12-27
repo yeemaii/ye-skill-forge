@@ -10,7 +10,7 @@
 
 **创建。** 可以从一份材料开始。比如“把这份会议流程做成 Skill。每项决定要能追溯到原话，提议和已确认的决定要分开。”如果需要研究同类做法，说明想比较的问题或给出参考链接。详见[需求与参考](../methods/intake-and-guidance.md)。
 
-**精修。** 说清结果哪里不合适、哪些部分想保留。草稿有出处，导出后丢失，先检查导出映射。草稿本身缺出处，先检查提取步骤。两种情况都值得拿一份新材料再试。详见[反馈与精修](../methods/refinement-and-maintenance.md)。
+**精修。** 说清结果哪里不合适、哪些部分想保留。如果有想试的改法，也可以一起说。例如“这次周报删掉人名索引后好读多了，以后都删吗？”Ye 会先查谁需要这份索引、它从哪一步加进来，再判断该改本次周报、项目模板还是通用方法。详见[反馈与精修](../methods/refinement-and-maintenance.md)。
 
 **润色。** 说明要改的是指令、示例还是最终产物。要求精简创作 Skill 的说明时，小说正文仍可保留舒缓、细腻的节奏。创建、精修和审查都遵循同一份[写作规范](../methods/domain-design.md#3-写作规范)。
 
@@ -34,12 +34,13 @@ python $ye review .ye/skills/meeting-notes --no-report
 | 需要做什么 | 命令或方法 |
 | --- | --- |
 | 查看命令和参数 | `python $ye --help` 或 `python $ye create --help` |
-| 检查入口、触发案例、输出案例 | `validate`、`trigger-eval`、`output-eval` |
+| 检查入口和引用文件 | `validate` 自动识别单个 Skill 和多 Skill 包 |
+| 检查触发案例、输出案例 | `trigger-eval`、`output-eval` |
 | 创建和检查多 Skill 包 | `package-init`、`package-validate`、`route-eval`、`handoff-check`，见[流程与状态](../methods/composition-and-state.md) |
 | 记录实测结果、比较两个版本 | `behavior-evidence`、`behavior-compare`，见[审查与验证](../methods/review-and-verification.md) |
 | 检查权限、适配、归档和升级 | `trust`、`compile`、`package`、`install-simulate`、`upgrade-check`，见[交付与治理](../methods/delivery-and-governance.md) |
 
-`review` 通常把报告写到目标的 `reports/`。只读检查加 `--no-report`。结构检查能发现文件和格式问题。要判断改动是否有效，需实际比较失败输入、新材料、只改变关键条件的相似请求和过去的成功例。
+`review` 通常把报告写到目标的 `reports/`。只读检查加 `--no-report`。即使审查通过，仍需按改动范围试用，确认原问题得到修复、换材料后仍然有效、关键条件变化时能选对分支、过去的成功例没有退化。打包、安装模拟和升级检查需单独运行。
 
 ## 4. 维护和分发 Ye
 
@@ -58,6 +59,8 @@ python scripts/ye.py install-simulate . --package-dir dist
 分发包为 `dist/ye-skill-forge.zip`，默认不含测试。需要连同测试交付时给 `package` 加 `--include-tests`。Ye 用 [manifest.json](../manifest.json) 的 `source_entries` 列出要分发的顶层文件和目录，新增资源时一并核对。没有声明该字段的 Skill 沿用默认收集方式。
 
 ## 5. 从旧版迁移到 2.8
+
+- 从 2.8.1 起，`install-simulate --package-dir dist` 与 `package --output-dir dist` 都使用目标 Skill 下的 `dist/`。旧脚本若依赖执行命令时所在的目录，改用绝对路径。模拟安装会核对归档与当前源文件是否一致，改动后请重新打包。
 
 - 原来的 `skills/ye-skill-forge/` 已移到仓库根目录。更新本地脚本、快捷方式和宿主配置里的路径，检查是否留下两个可触发的入口。
 - `improve` 和 `evolve` 命令已移除。直接提供原始反馈、目标目录和希望保留的行为。旧提案可作为历史材料阅读，旧的应用与回滚记录无法在新版执行。

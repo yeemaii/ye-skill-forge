@@ -1,10 +1,10 @@
 {
   "schema_version": "2.0",
   "name": "ye-skill-forge",
-  "version": "2.8.0",
+  "version": "2.8.1",
   "description": "创建、审查和改进 Agent Skill。根据真实反馈定位问题，区分临时要求与可复用规则，验证修改效果并按需交付。",
   "owner": "Ye",
-  "updated_at": "2026-12-26",
+  "updated_at": "2026-12-27",
   "status": "active",
   "maturity_tier": "library",
   "review_cadence": "quarterly",

@@ -18,7 +18,7 @@
 
 ## 2. 先固定用例，再比较版本
 
-1. 从[精修方法第 3 节](refinement-and-maintenance.md)选择四类输入。涉及缺失材料时加入缺输入例。多 Skill 包另测歧义、复合顺序和前置失败。
+1. 按改动的影响，从[精修方法第 3 节](refinement-and-maintenance.md)选取输入。涉及缺失材料时加入缺输入例。多 Skill 包另测歧义、复合顺序和前置失败。
 2. 固定 `suite` 里的 `id`、`input` 和 `expected`。让旧版与候选版在相同客户端、模型和工具条件下处理同一批输入。创作等主观任务优先匿名比较。波动会影响取舍时重复运行。
 3. 使用 v2 行为记录，填写 `environment`（`client`、`model`）和 `judge_mode`（`human-review`、`model-replay`、`same-context-agent` 或 `client-smoke`）。每个案例保留 `passed`、`failed` 或 `not-run`。实跑填 `observed`，未跑填 `reason`。保留完整分母。
 4. 逐项检查 `fixed` 与 `regressed`。即使总分相同，也要看修复了什么、损失了什么。效果相当时，优先选择更容易维护、消耗更低的做法。
@@ -28,7 +28,9 @@ python <ENGINE_ROOT>/scripts/ye.py behavior-evidence <target> --evidence-file ru
 python <ENGINE_ROOT>/scripts/ye.py behavior-compare --baseline-file baseline.json --candidate-file candidate.json
 ```
 
-`behavior-evidence` 的 `ok: true` 表示记录有效且与当前源摘要匹配。要判断是否全部通过，检查 `behavior_verified` 和计划覆盖情况。有效的失败记录会阻断 `review`，源文件变化后应重新验证。`behavior-compare` 要求两份完整的 v2 记录使用相同的用例、环境和评审方式，且没有未运行项。
+`behavior-evidence` 的 `ok: true` 表示记录有效且与当前源摘要匹配。格式错误或摘要不符的导入会被拒绝，保留原记录。实测失败会写入记录并阻断 `review`。判断是否全部通过时，检查 `behavior_verified` 和计划覆盖情况。
+
+源文件变化后重新验证。`behavior-compare` 要求两份完整的 v2 记录使用相同的用例、环境和评审方式，且没有未运行项。
 
 ## 3. 区分证据能支持的结论
 
@@ -45,7 +47,7 @@ python <ENGINE_ROOT>/scripts/ye.py behavior-compare --baseline-file baseline.jso
 
 把“Ye 作出的修改决策”和“修改后的 Skill 用起来怎样”分开测。
 
-- **决策。** 只给创建者原始请求、旧 Skill 和允许使用的材料。给出自然反馈，不暗示错误原因。看它能否区分一次性要求与长期约定，是否改对了位置，是否保留已有行为。
+- **决策。** 只给创建者原始请求、旧 Skill 和允许使用的材料。看它能否从已有依据判断适用范围、找到偏差发生的位置并保留有效做法。只问建议的案例先评建议和原文件是否保持不变。需要试用改法时，再明确授权在副本中实施。
 - **使用。** 在独立新会话中只提供生成的入口、声明资源和未参与设计的输入。检查实际产物。若只能在原会话推演或执行，明确记录 `same-context-agent`，保留独立验证缺口。
 
 [对照计划](../evals/generation-suite.json)包含创建和精修任务。将 `generation_input`、`use_input` 和 `rubric` 分给创建、使用和评审环节。对照题分开执行，同一组的另一题也不要提前展示给创建者。分别记录误改长期规则、漏掉长期要求、添加无用提醒和误删必要信息的情况。比较不同模型的文风时，用同一输入看读者能否选对动作、所需细节是否齐全，字数只作参考。

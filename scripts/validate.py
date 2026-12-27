@@ -8,7 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from core.skill_utils import validate_skill
+from core.package import validate_target
 from core.cli import configure_console
 
 
@@ -20,13 +20,14 @@ def main():
     parser.add_argument("--strict", action="store_true", help="Treat warnings as failures")
     args = parser.parse_args()
 
-    findings = validate_skill(args.skill_path)
+    findings = validate_target(args.skill_path)
     if args.json:
         print(json.dumps(findings, ensure_ascii=False, indent=2))
     else:
         print(f"Structural validation: {args.skill_path}")
         for finding in findings:
-            print(f"[{finding['severity'].upper()}] {finding['code']}: {finding['message']}")
+            location = f" ({finding['path']})" if finding.get("path") else ""
+            print(f"[{finding['severity'].upper()}] {finding['code']}{location}: {finding['message']}")
 
     has_errors = any(item["severity"] == "error" for item in findings)
     has_warnings = any(item["severity"] == "warning" for item in findings)

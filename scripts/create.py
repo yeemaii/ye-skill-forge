@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from core.generator import generate_frontmatter, generate_interface, generate_manifest, generate_skill, save_skill
 from core.cli import configure_console
 from core.skill_utils import is_within, validate_skill
-from core.intent import build_intent_model
+from core.intent import build_intent_model, unique_lines
 
 
 def default_skill_output(slug):
@@ -47,15 +47,6 @@ def read_lines(prompt, required=False):
     return values
 
 
-def _clean_unique(items):
-    result = []
-    for item in items:
-        cleaned = re.sub(r"^\s*[-*]\s+", "", str(item).strip()).strip()
-        if cleaned and cleaned not in result:
-            result.append(cleaned)
-    return result
-
-
 def collect_interactive_brief(display_name, slug):
     print("请描述这个 skill 要负责的重复任务。")
     job = input("> ").strip()
@@ -71,7 +62,7 @@ def collect_interactive_brief(display_name, slug):
     output_format = input("所需输出（默认：简洁 Markdown）：").strip()
     workflow_steps = read_lines("工作流步骤，每行一个；空行结束：")
     exclusions = read_lines("应保持在范围外的近邻请求，每行一个：")
-    quality_standards = _clean_unique(read_lines("可观察的质量检查，每行一个："))
+    quality_standards = unique_lines(read_lines("可观察的质量检查，每行一个："))
     data = {
         "name": slug,
         "display_name": display_name,
@@ -81,7 +72,7 @@ def collect_interactive_brief(display_name, slug):
         "output_format": output_format or "按契约返回简洁 Markdown。",
         "workflow_steps": workflow_steps,
         "exclusions": exclusions,
-        "quality_standards": "\n".join(f"- {item}" for item in quality_standards),
+        "quality_standards": quality_standards,
         "author": "Unspecified",
     }
     print("可选澄清：请只回答会改变职责或边界的问题；直接回车表示暂用假设。")
@@ -92,7 +83,7 @@ def collect_interactive_brief(display_name, slug):
     triggers = read_lines("用户自然表达示例（每行一个；空行结束）：")
     near_neighbors = read_lines("最像但不应触发的请求（每行一个；空行结束）：")
     success_signals = read_lines("可观察成功信号（每行一个；空行结束）：")
-    combined_signals = _clean_unique([*success_signals, *quality_standards])
+    combined_signals = unique_lines(success_signals, quality_standards)
     data.update({"root_problem": root_problem, "root_confirmed": bool(root_problem), "user_result": user_result, "reusable_method": reusable_method, "target_user": target_user, "trigger_examples": triggers, "near_neighbors": near_neighbors, "success_signals": combined_signals})
     if template == "advanced":
         data["architecture"] = input("哪些独立组件足以说明需要 advanced 模板？").strip()
@@ -104,7 +95,7 @@ def collect_interactive_brief(display_name, slug):
 
 
 def collect_argument_brief(args, slug):
-    cleaned_checks = _clean_unique(args.quality_check)
+    cleaned_checks = unique_lines(args.quality_check)
     data = {
         "name": slug,
         "display_name": args.skill_name,
@@ -114,7 +105,7 @@ def collect_argument_brief(args, slug):
         "output_format": args.output_format or "",
         "workflow_steps": args.workflow_step or [],
         "exclusions": args.exclude or [],
-        "quality_standards": "\n".join(f"- {item}" for item in cleaned_checks) if cleaned_checks else "",
+        "quality_standards": cleaned_checks,
         "root_problem": args.root_problem or "",
         "user_result": args.user_result or "",
         "reusable_method": args.reusable_method or "",
@@ -125,7 +116,7 @@ def collect_argument_brief(args, slug):
         "target_user": args.target_user or "",
         "trigger_examples": args.trigger,
         "near_neighbors": args.near_neighbor,
-        "success_signals": _clean_unique([*args.success_signal, *cleaned_checks]),
+        "success_signals": unique_lines(args.success_signal, cleaned_checks),
         "author": args.author,
         "architecture": args.architecture or "",
         "agents": args.agents or "",
@@ -135,15 +126,9 @@ def collect_argument_brief(args, slug):
 
 
 def build_description(data):
-    def joined(value):
-        if isinstance(value, str):
-            value = [value]
-        cleaned = [re.sub(r"^\s*[-*]\s+", "", str(item).strip()).strip() for item in (value or []) if str(item).strip()]
-        return "; ".join(item for item in cleaned if item)
-
-    boundaries = joined(data.get("boundaries") or data.get("exclusions", []))
-    near_neighbors = joined(data.get("near_neighbors", []))
-    description = str(data["job"]).strip().rstrip("。.") + "。"
+    boundaries = "；".join(data["boundaries"])
+    near_neighbors = "；".join(data["near_neighbors"])
+    description = data["recurring_job"].rstrip("。.") + "。"
     if boundaries:
         description += f"边界：{boundaries}。"
     if near_neighbors:
@@ -153,53 +138,22 @@ def build_description(data):
 
 def create_package(skill_data, output_dir):
     skill_data = dict(skill_data)
-    for source, destination in (("recurring_job", "job"), ("inputs", "input_description"), ("outputs", "output_format"), ("boundaries", "exclusions"), ("triggers", "trigger_examples")):
-        if skill_data.get(source) and not skill_data.get(destination):
-            value = skill_data[source]
-            skill_data[destination] = "；".join(str(item).strip() for item in value if str(item).strip()) if isinstance(value, list) and destination in {"input_description", "output_format"} else value
-    skill_data.setdefault("template", "standard")
-    if not str(skill_data.get("job", "")).strip():
+    intent = build_intent_model(skill_data)
+    if not intent["recurring_job"]:
         raise ValueError("skill 的重复任务不能为空。")
+    skill_data.setdefault("template", "standard")
     if skill_data.get("template") == "advanced" and not all(
         str(skill_data.get(key, "")).strip() for key in ("architecture", "agents")
     ):
         raise ValueError("advanced 模板需要组件说明和明确的角色/委派决定。")
-    intent = build_intent_model(skill_data)
-    skill_data["_intent_model"] = intent
-    if not skill_data.get("user_result") and any(skill_data.get(k) for k in ("desired_result", "final_result", "outcome")):
+    skill_data["job"] = intent["recurring_job"]
+    if any(skill_data.get(key) for key in ("desired_result", "final_result", "outcome")):
         skill_data["user_result"] = intent["user_result"]
-    if not skill_data.get("reusable_method"):
-        skill_data["reusable_method"] = intent["reusable_method"]
-    # Keep the structured manifest in sync with the CLI's compact input/output
-    # options.  Without this, --input-description and --output-format only
-    # reached SKILL.md while design.inputs/design.outputs stayed empty.
-    if not skill_data.get("inputs"):
-        skill_data["inputs"] = intent["inputs"]
-    if not skill_data.get("outputs"):
-        skill_data["outputs"] = intent["outputs"]
-    for field in ("materials", "tools", "permissions"):
-        if not skill_data.get(field):
-            skill_data[field] = intent[field]
-    if not skill_data.get("target_user"):
-        skill_data["target_user"] = intent["target_user"]
-    if not skill_data.get("trigger_examples"):
-        skill_data["trigger_examples"] = intent["triggers"]
-    if not skill_data.get("near_neighbors"):
-        skill_data["near_neighbors"] = intent["near_neighbors"]
-    if not skill_data.get("success_signals"):
-        skill_data["success_signals"] = intent["success_signals"]
-    if not skill_data.get("design_pattern"):
-        skill_data["design_pattern"] = intent["design_pattern"]
-    if not skill_data.get("composition"):
-        skill_data["composition"] = intent["composition"]
     description = skill_data.get("description")
     if description is not None and not isinstance(description, str):
         raise ValueError("description 必须是字符串")
-    skill_data["description"] = " ".join(description.split()) if description and description.strip() else build_description(skill_data)
-    body = generate_skill(skill_data, skill_data["template"])
-    # Keep inferred summaries in the design record instead of repeating them in the workflow.
-    skill_data["root_problem"] = skill_data.get("root_problem") or intent["root_problem"]
-    skill_data["user_result"] = skill_data.get("user_result") or intent["user_result"]
+    skill_data["description"] = " ".join(description.split()) if description and description.strip() else build_description(intent)
+    body = generate_skill(skill_data, skill_data["template"], intent=intent)
     content = generate_frontmatter(skill_data) + body
     output_path = Path(output_dir).expanduser()
     if not output_path.is_absolute():
@@ -230,7 +184,7 @@ def create_package(skill_data, output_dir):
 
     paths = save_skill(
         content,
-        generate_manifest(skill_data),
+        generate_manifest(skill_data, intent=intent),
         output_path,
         interface=generate_interface(skill_data),
         trigger_cases=trigger_cases,

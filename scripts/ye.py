@@ -3,7 +3,6 @@
 
 import argparse
 import json
-import re
 import sys
 import zipfile
 from pathlib import Path
@@ -34,11 +33,10 @@ from core.lifecycle import (
     package_manifest,
     record_behavior_evidence,
 )
-from core.skill_utils import validate_skill
 from scripts.create import create_package, default_skill_output
 from scripts.evaluate import evaluate_skill
-from core.intent import clarify
-from core.package import create_package_scaffold, handoff_check, route_eval, validate_package
+from core.intent import clarify, compact_fields, unique_lines
+from core.package import create_package_scaffold, handoff_check, route_eval, validate_package, validate_target
 from core.review import review_skill
 from core.behavior import compare_evidence
 
@@ -56,30 +54,12 @@ def emit(value):
 
 
 def command_validate(args):
-    findings = validate_skill(args.skill_dir)
+    findings = validate_target(args.skill_dir)
     return emit({"ok": not any(item["severity"] == "error" for item in findings), "findings": findings, "evidence_status": "static"})
 
 
 def command_evaluate(args):
     return emit(evaluate_skill(args.skill_dir))
-
-
-def _merge_unique_items(*sources):
-    items = []
-    for source in sources:
-        if isinstance(source, str):
-            raw = re.split(r"[\n;,；]+", source)
-        elif isinstance(source, (list, tuple)):
-            raw = source
-        elif source is None:
-            raw = []
-        else:
-            raw = [source]
-        for entry in raw:
-            cleaned = re.sub(r"^\s*[-*]\s+", "", str(entry).strip()).strip()
-            if cleaned and cleaned not in items:
-                items.append(cleaned)
-    return items
 
 
 def command_create(args):
@@ -130,15 +110,14 @@ def command_create(args):
                         data.pop(brief_alias, None)
                     else:
                         data[brief_alias] = value
-        explicit_signals = _merge_unique_items(args.success_signal)
+        explicit_signals = unique_lines(args.success_signal)
         if explicit_signals:
             data["success_signals"] = explicit_signals
-        cleaned_checks = _merge_unique_items(args.quality_check)
+        cleaned_checks = unique_lines(args.quality_check)
         if cleaned_checks:
-            brief_quality = data.get("quality_standards")
-            data["quality_standards"] = "\n".join(f"- {item}" for item in cleaned_checks)
-            base_signals = explicit_signals if explicit_signals else (data.get("success_signals") or brief_quality)
-            data["success_signals"] = _merge_unique_items(base_signals, cleaned_checks)
+            base_signals = compact_fields(data.get("success_signals")) or unique_lines(data.get("quality_standards"))
+            data["quality_standards"] = cleaned_checks
+            data["success_signals"] = unique_lines(base_signals, cleaned_checks)
         if args.root_confirmed:
             data["root_confirmed"] = True
         else:
@@ -411,18 +390,18 @@ def build_parser():
 
     compile_parser = skill_parser("compile", "从同一源生成目标适配")
     compile_parser.add_argument("--target", action="append", choices=TARGETS, required=True)
-    compile_parser.add_argument("--output-dir", default=None)
+    compile_parser.add_argument("--output-dir", default=None, help="相对路径从目标 Skill 根目录算起")
     compile_parser.set_defaults(func=command_compile)
 
     package_parser = skill_parser("package", "检查并生成 ZIP 归档")
-    package_parser.add_argument("--output-dir", default=None)
+    package_parser.add_argument("--output-dir", default=None, help="相对路径从目标 Skill 根目录算起")
     package_parser.add_argument("--zip", action=argparse.BooleanOptionalAction, default=True, help="是否生成 zip 归档（可用 --no-zip 关闭）")
     package_parser.add_argument("--include-tests", action="store_true", help="将 tests/ 一并纳入分发归档")
     package_parser.add_argument("--allow-invalid", action="store_true", help="跳过打包前结构校验")
     package_parser.set_defaults(func=command_package)
 
     install_parser = skill_parser("install-simulate", "在临时目录解压并验证归档")
-    install_parser.add_argument("--package-dir", required=True)
+    install_parser.add_argument("--package-dir", required=True, help="归档目录或 ZIP 文件，相对路径从目标 Skill 根目录算起")
     install_parser.set_defaults(func=command_install)
 
     upgrade_parser = skill_parser("upgrade-check", "比较当前和上一版本")

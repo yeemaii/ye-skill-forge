@@ -25,9 +25,7 @@
 - 工具：{tools}
 - 权限：{permissions}
 
-```{output_format_example}
 {output_example}
-```
 
 ## 执行步骤
 

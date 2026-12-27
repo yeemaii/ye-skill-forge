@@ -25,9 +25,7 @@
 - 工具：{tools}
 - 权限：{permissions}
 
-```{output_format_example}
 {output_example}
-```
 
 ## 方法与分工
 {architecture_description}

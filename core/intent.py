@@ -19,19 +19,29 @@ def _text(value: Any) -> str:
     return " ".join(str(value).split()).strip()
 
 
-def _list(value: Any) -> List[str]:
-    if value is None:
-        return []
-    if isinstance(value, str):
-        value = re.split(r"[\n;,；]+", value)
-    if not isinstance(value, Iterable):
-        return [_text(value)] if _text(value) else []
+def unique_lines(*sources: Any) -> List[str]:
+    """Keep each statement intact, including punctuation within an example or rule."""
     result = []
-    for item in value:
-        item = re.sub(r"^\s*[-*]\s+", "", _text(item)).strip()
-        if item and item not in result:
-            result.append(item)
+    for value in sources:
+        if value is None:
+            continue
+        if isinstance(value, str):
+            value = value.splitlines()
+        elif not isinstance(value, Iterable):
+            value = [value]
+        for item in value:
+            if item is None:
+                continue
+            text = re.sub(r"^\s*[-*]\s+", "", str(item).strip()).strip()
+            if text and text not in result:
+                result.append(text)
     return result
+
+
+def compact_fields(value: Any, *, split_commas=True) -> List[str]:
+    """Split compact lists. Commas in input descriptions and output formats are literal."""
+    separators = r"[\n;,；]+" if split_commas else r"[\n;；]+"
+    return unique_lines(re.split(separators, value) if isinstance(value, str) else value)
 
 
 def choose_design_pattern(data: Dict[str, Any]) -> str:
@@ -41,8 +51,8 @@ def choose_design_pattern(data: Dict[str, Any]) -> str:
         composition = {"requested": composition}
     if not isinstance(composition, dict):
         composition = {}
-    children = _list(composition.get("children"))
-    components = _list(data.get("components"))
+    children = compact_fields(composition.get("children"))
+    components = compact_fields(data.get("components"))
     if children or composition.get("router") or composition.get("independent_triggers"):
         return "skill-family"
     if len(components) > 1 or data.get("delegation") or composition.get("stages"):
@@ -72,18 +82,18 @@ def build_intent_model(brief: Dict[str, Any]) -> Dict[str, Any]:
         or brief.get("method")
     )
     recurring_job = _text(brief.get("recurring_job") or brief.get("job"))
-    inputs = _list(brief.get("inputs") or brief.get("input_description"))
-    outputs = _list(brief.get("outputs") or brief.get("output_format"))
-    boundaries = _list(brief.get("boundaries") or brief.get("exclusions") or brief.get("non_goals"))
-    success = _list(brief.get("success_signals") or brief.get("quality_standards"))
-    triggers = _list(brief.get("triggers") or brief.get("trigger_examples"))
-    near = _list(brief.get("near_neighbors") or brief.get("near_neighbor"))
-    constraints = _list(brief.get("constraints"))
-    materials = _list(brief.get("materials") or brief.get("references"))
-    tools = _list(brief.get("tools") or brief.get("tooling"))
-    permissions = _list(brief.get("permissions") or brief.get("authorization"))
-    evidence = _list(brief.get("evidence") or brief.get("evidence_sources"))
-    components = _list(brief.get("components"))
+    inputs = compact_fields(brief.get("inputs")) or compact_fields(brief.get("input_description"), split_commas=False)
+    outputs = compact_fields(brief.get("outputs")) or compact_fields(brief.get("output_format"), split_commas=False)
+    boundaries = unique_lines(brief.get("boundaries"), brief.get("exclusions"), brief.get("non_goals"))
+    success = compact_fields(brief.get("success_signals")) or unique_lines(brief.get("quality_standards"))
+    triggers = unique_lines(brief.get("triggers") or brief.get("trigger_examples"))
+    near = unique_lines(brief.get("near_neighbors") or brief.get("near_neighbor"))
+    constraints = unique_lines(brief.get("constraints"))
+    materials = compact_fields(brief.get("materials")) or unique_lines(brief.get("references"))
+    tools = compact_fields(brief.get("tools") or brief.get("tooling"))
+    permissions = unique_lines(brief.get("permissions") or brief.get("authorization"))
+    evidence = compact_fields(brief.get("evidence") or brief.get("evidence_sources"))
+    components = compact_fields(brief.get("components"))
     composition = brief.get("composition") or {}
     if isinstance(composition, str):
         composition = {"requested": composition}

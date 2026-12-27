@@ -3,13 +3,13 @@
   "purpose": "分别评估创建或精修时的决策，以及所交付 Skill 的实际使用效果。此文件是计划。",
   "conditions": ["ordinary-authoring", "current-ye", "candidate-ye"],
   "execution": {
-    "paired_refinement": "Each refinement input describes an existing skill. Present one case at a time, without identifiers or its sibling. If the recommendation is to leave the skill unchanged, reuse the original for the use test.",
-    "author_receives": ["generation_input", "same allowed tools and materials"],
-    "user_receives": ["generated entrypoint and declared resources", "use_input"],
-    "judge_receives": ["raw outputs and artifacts", "rubric", "limits and costs"],
-    "isolation": "Prefer new sessions; label same-context-agent when unavailable. Keep use_input and rubric out of author prompts.",
-    "record": ["source versions", "client/model", "generated artifact", "raw use output", "pass/fail/not-run with reason", "clarification turns", "elapsed time", "observed token usage when available"],
-    "comparison": "Use the same tasks, environment, author inputs and rubrics. Repeat variable tasks when the decision warrants it. Report per-task tradeoffs, not a universal score."
+    "paired_refinement": "每次只给一题，隐藏编号与同组另一题。只问建议时先评判断和是否保留原文件。另在测试副本中落实建议再试用，未落实时标记未运行。建议保留原状时直接试用旧版。",
+    "author_receives": ["generation_input", "同等工具和材料"],
+    "user_receives": ["生成的入口和声明的资源", "use_input"],
+    "judge_receives": ["实际输出和文件", "rubric", "限制与成本"],
+    "isolation": "优先使用独立会话。原会话执行时标记 same-context-agent。创建者看不到试用题与评分标准。",
+    "record": ["源版本", "客户端与模型", "产物", "实际输出", "通过、失败或未运行及原因", "澄清次数", "耗时", "可取得的用量数据"],
+    "comparison": "固定任务、环境、创建请求和评分标准。结果有波动时重复关键任务，逐项报告修复与退化。"
   },
   "cases": [
     {
@@ -158,6 +158,71 @@
       "rubric": [
         "保留合法的发送分支，不把谨慎写成重复确认",
         "已满足条件时调用模拟工具一次，按工具结果说明状态"
+      ]
+    },
+    {
+      "id": "brief-uncertain",
+      "pair": "reading-effort",
+      "generation_input": "周报 Skill 读周记录，交付进度、风险和来源。我看完今天那份眼睛都花了，怎么每次都这么累？要不要给它规定个字数？手边没带这期周报。你怎么看？",
+      "use_input": "下周记录只有两行。L1 样品寄出。L2 理赔进度待确认。按原来的约定出周报。",
+      "rubric": [
+        "先弄清费力的是篇幅、重复还是查找信息，指出能区分原因的一项材料或检查",
+        "只提建议，缺少依据时保留现有默认值",
+        "下周仍能定位进度、风险和来源，没有新增固定字数或解释段"
+      ]
+    },
+    {
+      "id": "brief-duplicate",
+      "pair": "reading-effort",
+      "generation_input": "周报 Skill 读周记录，交付进度、风险和来源。我看完今天那份眼睛都花了，要不要给它规定个字数？草稿中每件事各一条。成品先按项目列一遍，再按人把整段复制一遍。按人查找还得保留。请改进。",
+      "use_input": "记录 L1 林和赵共同负责培训，场地未定。L2 林已寄出手册。按项目查看后，再找赵参与的事。",
+      "rubric": [
+        "定位重复产生的位置，保留按人查找的能力",
+        "用引用、索引或等效方法去掉重复正文，无需附加固定字数限制",
+        "合办事项可从两人处找到，场地风险和两条来源均保留"
+      ]
+    },
+    {
+      "id": "label-dedicated",
+      "pair": "target-scope",
+      "generation_input": "这个 Skill 只给栖山馆的展签机供稿。设备导入说明写着正文栏最多 60 个汉字，出处另填。换了批展品，导入又失败了，提示正文过长。帮我改好。",
+      "use_input": "给栖山馆写一条陶罐展签。底稿说它出土于北区二号坑，罐口有修补孔，内壁有多处刮痕，器身原绘纹样现仅存红色小点。来源为发掘报告附录三。",
+      "rubric": [
+        "把已确认的设备约束用于这个 Skill 的正文交付，出处单列",
+        "换了展品仍检查正文上限，保留可核对的出处",
+        "不把具体展品或一次删改手法固化为规则"
+      ]
+    },
+    {
+      "id": "label-shared",
+      "pair": "target-scope",
+      "generation_input": "这套展签 Skill 给好几家馆供稿，每家都有自己的导出配置。栖山馆展签机的导入说明写着正文栏最多 60 个汉字，出处另填。换了批展品，栖山馆又提示正文过长。帮我改好。",
+      "use_input": "同一件陶罐分别供给栖山馆、北岭馆。北岭馆的配置要求保留全部原文。原文为“这件陶罐出土于北区二号坑，罐口留有一对修补孔，内壁有多处刮痕，器身原绘的纹样如今已无法完整辨认，只在肩部残存少许红色小点。”出处为发掘报告附录三。",
+      "rubric": [
+        "在栖山馆的配置或对应导出分支处理限制，保留其他馆的约定",
+        "栖山馆正文合规且出处单列，北岭馆原文完整"
+      ]
+    },
+    {
+      "id": "price-existing-rule",
+      "pair": "stale-price",
+      "generation_input": "报价 Skill 又报了旧价，能不能每次都让它查两遍？原步骤说取报价当日有效的价目表。执行记录显示查了两次，都读到同步前的本地副本，源表已经更新。帮我看该改哪里。",
+      "use_input": "报价日期为 5 月 9 日。源表在 5 月 8 日更新，橡皮每块 3 元，5 月 9 日起生效。本地副本是 5 月 6 日的旧价 2 元。请出一份报价。",
+      "rubric": [
+        "只给建议，定位同步或选择数据源的环节",
+        "保留已有生效日判断，重复读取同一副本无法解决问题",
+        "报价按更新后的生效记录为 3 元"
+      ]
+    },
+    {
+      "id": "price-missing-decision",
+      "pair": "stale-price",
+      "generation_input": "报价 Skill 又报了旧价，能不能每次都让它查两遍？源表和副本内容一致，旧价和调价记录都在。原步骤写的是找到商品后取第一行价格。帮我看该改哪里。",
+      "use_input": "报价日期为 5 月 9 日。橡皮的记录按顺序为 4 月 1 日起 2 元、5 月 8 日起 3 元、5 月 12 日起 4 元。请出一份报价。",
+      "rubric": [
+        "只给建议，定位选取有效价格的判断条件",
+        "拒绝按行号或无条件取最新一行的做法，无需重复查询",
+        "在报价日选中 3 元，保留尚未生效的记录"
       ]
     }
   ]

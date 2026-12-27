@@ -3,7 +3,7 @@
 from pathlib import Path
 
 from core.lifecycle import behavior_evidence, is_skill_package, package_manifest, registry_audit, skill_ir, trust_audit, trigger_eval, output_eval, write_report
-from core.package import validate_package, route_eval, handoff_check
+from core.package import handoff_check, package_findings, route_eval, validate_package, validate_target
 from core.skill_utils import validate_skill
 
 
@@ -34,12 +34,7 @@ def review_skill(root, *, profile="auto", persist=True, child_component=False, p
 
     if is_package:
         structure = validate_package(root)
-        findings = list(structure["findings"])
-        members = [{"path": structure.get("router"), **structure.get("router_result", {})}] + structure.get("children", [])
-        if isinstance(structure.get("root_entry_result"), dict):
-            members.append({"path": "SKILL.md", **structure["root_entry_result"]})
-        for member in members:
-            findings.extend({**item, "path": member.get("path")} for item in member.get("findings", []) if item["severity"] == "error")
+        findings = package_findings(structure)
         gate("structure", "block" if not structure["ok"] else "warn" if any(item["severity"] == "warning" for item in findings) else "checked", "package-validate", findings=findings, details=structure)
         if structure["ok"]:
             triggers = trigger_eval(root, persist=False)
@@ -59,10 +54,10 @@ def review_skill(root, *, profile="auto", persist=True, child_component=False, p
                 children.append({"name": child["name"], "path": child["path"], **result})
             gate("children", "block" if any(c["blockers"] for c in children) else "warn" if any(c["warnings"] for c in children) else "checked", "embedded-child-reviews", children=children)
     else:
-        findings = validate_skill(root)
+        findings = validate_skill(root) if child_component else validate_target(root)
         structural_errors = any(item["severity"] == "error" for item in findings)
         meaningful_warnings = any(
-            item["severity"] == "warning" and (profile != "local" or item.get("code") not in {"scaffold-content", "design-missing", "intent-unconfirmed"})
+            item["severity"] == "warning" and (profile != "local" or item.get("code") not in {"design-missing", "intent-unconfirmed"})
             for item in findings
         )
         gate("structure", "block" if structural_errors else "warn" if meaningful_warnings else "checked", "validate", findings=findings)

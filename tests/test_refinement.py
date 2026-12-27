@@ -6,6 +6,7 @@ import tempfile
 import unittest
 
 from core.generator import generate_skill
+from core.intent import clarify
 from core.package import create_package_scaffold
 from core.skill_utils import validate_skill
 from scripts.create import create_package
@@ -15,6 +16,53 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class AuthoringTests(unittest.TestCase):
+    def test_recognized_limits_reach_the_instructions_and_manifest_once(self):
+        limit = "只生成内部核对稿，不对外发布。"
+        condition = "缺少来源时保留原文并标记待核对。"
+        for template in ("minimal", "standard", "advanced"):
+            for alias in ("non_goals", "boundaries", "exclusions"):
+                with self.subTest(template=template, alias=alias), tempfile.TemporaryDirectory() as temp:
+                    data = {
+                        "name": "notes", "template": template, "architecture": "两步校对", "agents": "同一编辑完成",
+                        "recurring_job": "核对引用", "outputs": ["核对稿"], "inputs": ["原稿"],
+                        "root_problem": "减少误引", "root_confirmed": True, "success_signals": ["逐句可追溯"],
+                        alias: [limit], "constraints": [condition, limit],
+                        "triggers": "Review this text, preserving the citations.", "near_neighbors": ["翻译全文"],
+                    }
+                    intent = clarify(data)
+                    self.assertEqual(intent["next_action"], "design")
+                    target = Path(temp) / "notes"
+                    create_package(data, target)
+                    body = (target / "SKILL.md").read_text(encoding="utf-8").split("---", 2)[2]
+                    design = json.loads((target / "manifest.json").read_text(encoding="utf-8"))["design"]
+                    for field in ("constraints", "boundaries", "triggers"):
+                        self.assertEqual(design[field], intent[field])
+                    for rule in (limit, condition):
+                        self.assertEqual(body.count(rule), 1)
+                    triggers = json.loads((target / "evals/trigger_cases.json").read_text(encoding="utf-8"))
+                    self.assertEqual(triggers["positive"], [data["triggers"]])
+
+    def test_output_example_preserves_indentation_blank_lines_and_literal_fences(self):
+        for example in ("    甲\n    乙  ", "\n\n  {title}\n    第二行\n\n", "第一行\n```\n最后一行"):
+            with self.subTest(example=example):
+                text = generate_skill({"output_example": example, "job": "原样摘录"})
+                fence = next(line[:-4] for line in text.splitlines() if line.endswith("text"))
+                self.assertNotIn(fence, example)
+                self.assertIn(fence + "text\n" + example + ("" if example.endswith("\n") else "\n") + fence, text)
+
+    def test_format_and_checks_keep_their_punctuation_and_are_not_repeated(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "catalog"
+            data = {"name": "catalog", "job": "输出目录", "output_format": "CSV header: id,name,price",
+                    "success_signals": "行数一致；保留顺序", "quality_standards": "Preserve IDs, including zeros."}
+            create_package(data, root)
+            body = (root / "SKILL.md").read_text(encoding="utf-8")
+            for field in (data["output_format"], "行数一致", "保留顺序", data["quality_standards"]):
+                self.assertEqual(body.count(field), 1, field)
+            design = json.loads((root / "manifest.json").read_text(encoding="utf-8"))["design"]
+            self.assertEqual(design["outputs"], [data["output_format"]])
+            self.assertEqual(design["success_signals"], ["行数一致", "保留顺序"])
+
     def test_optional_sections_and_editor_instructions_stay_out_of_skeletons(self):
         data = {"job": "为故事起名", "output_format": "三个标题"}
         for template in ("minimal", "standard", "advanced"):
@@ -49,6 +97,7 @@ class AuthoringTests(unittest.TestCase):
         for template in ("standard", "advanced"):
             with self.subTest(template=template):
                 text = generate_skill(data, template)
+                self.assertEqual(text.count("rules.md"), 1)
                 for item in ("只读预览，不发送", "rules.md", "改写文案", "交付原始文本文件",
                              "保留原有断行。", "```text\n仅供参考。\n\n{references}\n```"):
                     self.assertIn(item, text)

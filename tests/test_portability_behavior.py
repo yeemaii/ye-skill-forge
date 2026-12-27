@@ -54,6 +54,106 @@ def save(path, value):
 
 
 class PortabilityBehaviorTests(unittest.TestCase):
+    def test_relative_delivery_uses_the_skill_directory_and_checks_the_exact_contents(self):
+        with tempfile.TemporaryDirectory() as temp:
+            project = Path(temp)
+            notes, other = project / "work/notes", project / "other"
+            make_skill(notes)
+            make_skill(other, name="other")
+            wrong = package_skill(other, project / "dist")["archive"]
+            archive = Path(package_skill(notes, "dist")["archive"])
+            self.assertEqual(archive.parent, notes / "dist")
+            command = [sys.executable, str(ROOT / "scripts/ye.py"), "install-simulate", "work/notes", "--package-dir", "dist"]
+            checked = subprocess.run(command, cwd=project, capture_output=True, encoding="utf-8")
+            self.assertEqual(checked.returncode, 0, checked.stderr or checked.stdout)
+            self.assertEqual(Path(json.loads(checked.stdout)["archive"]), archive)
+            self.assertFalse(install_simulate(notes, project / "dist")["ok"])
+            self.assertFalse(install_simulate(notes, wrong)["ok"])
+            self.assertTrue(install_simulate(notes, "dist/source-notes.zip")["ok"])
+            (notes / "SKILL.md").write_bytes((notes / "SKILL.md").read_bytes() + b"\nChanged workflow.\n")
+            self.assertFalse(install_simulate(notes, archive)["ok"])
+            (notes / "tests").mkdir()
+            (notes / "tests/test.py").write_text("# optional", encoding="utf-8")
+            for include in (False, True):
+                packed = package_skill(notes, include_tests=include)
+                self.assertTrue(install_simulate(notes, packed["archive"])["ok"])
+
+    def test_linked_resources_must_ship_including_indirect_links(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "notes"
+            make_skill(root)
+            method = root / "methods/steps.md"
+            method.parent.mkdir()
+            asset = root / "assets/my example(1).txt"
+            asset.parent.mkdir()
+            asset.write_text("example", encoding="utf-8")
+            method.write_text('[example](../assets/my%20example(1).txt "copy")\n'
+                              '[file](<../assets/my example(1).txt>)\n[back](../SKILL.md)', encoding="utf-8")
+            with (root / "SKILL.md").open("a", encoding="utf-8") as f:
+                f.write("\n[Steps](methods/steps.md#start) [web](https://example.org) [top](#top)\n"
+                        "`[inline](omitted.md)`\n```text\n[example](missing.md)\n```\n")
+            manifest = package_manifest(root)
+            mandatory = ["SKILL.md", "manifest.json", "agents"]
+            for missing in ("methods", "assets"):
+                manifest["source_entries"] = mandatory + [e for e in ("methods", "assets") if e != missing]
+                save(root / "manifest.json", manifest)
+                with self.subTest(missing=missing):
+                    self.assertFalse(review_skill(root, persist=False)["ok"])
+                    with self.assertRaisesRegex(ValueError, missing):
+                        package_skill(root, validate_structure=True)
+                    with self.assertRaisesRegex(ValueError, missing):
+                        compile_targets(root, targets=["generic"])
+            manifest["source_entries"] = mandatory + ["methods", "assets"]
+            save(root / "manifest.json", manifest)
+            packed = package_skill(root, validate_structure=True)
+            self.assertTrue(install_simulate(root, packed["archive"])["ok"])
+            asset.unlink()
+            self.assertFalse(review_skill(root, persist=False)["ok"])
+            self.assertFalse(install_simulate(root, packed["archive"])["ok"])
+
+    def test_declared_shared_resource_must_ship_even_without_a_link(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "family"
+            create_package_scaffold("family", root, ["collect"])
+            (root / "schema.json").write_text("{}", encoding="utf-8")
+            manifest = package_manifest(root)
+            manifest["shared"] = ["schema.json"]
+            manifest["source_entries"] = ["package.json", "router", "skills", "evals"]
+            save(root / "package.json", manifest)
+            self.assertIn("package-resource", {f["code"] for f in validate_package(root)["findings"]})
+            self.assertFalse(review_skill(root, persist=False)["ok"])
+            manifest["source_entries"].append("schema.json")
+            save(root / "package.json", manifest)
+            self.assertTrue(validate_package(root)["ok"])
+
+    def test_local_review_flags_incomplete_scaffolds(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "source"
+            make_skill(root, workflow_steps=[])
+            report = review_skill(root, persist=False)
+            self.assertEqual(report["decision"], "review")
+            structure = next(g for g in report["gates"] if g["key"] == "structure")
+            self.assertEqual(structure["status"], "warn")
+            self.assertIn("scaffold-content", {f["code"] for f in structure["findings"]})
+
+    def test_rejecting_bad_evidence_preserves_the_last_valid_observations(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "notes"
+            make_skill(root)
+            file = Path(temp) / "run.json"
+            save(file, evidence(tree_sha256(root)))
+            self.assertTrue(record_behavior_evidence(root, file)["ok"])
+            reports = {p: p.read_bytes() for p in (root / "reports").glob("behavior_evidence.*")}
+            self.assertEqual(len(reports), 2)
+            for bad in ("not json", "[]", json.dumps(evidence("0" * 64))):
+                file.write_text(bad, encoding="utf-8")
+                self.assertFalse(record_behavior_evidence(root, file)["ok"])
+                self.assertEqual(reports, {p: p.read_bytes() for p in reports})
+                self.assertTrue(review_skill(root, persist=False)["behavior_verified"])
+            save(file, evidence(tree_sha256(root), ("passed", "failed")))
+            self.assertTrue(record_behavior_evidence(root, file)["ok"])
+            self.assertEqual(review_skill(root, persist=False)["decision"], "blocked")
+
     def test_creation_defaults_to_one_portable_source_without_target_builds(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp) / "source"

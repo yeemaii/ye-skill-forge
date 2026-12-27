@@ -18,14 +18,18 @@
 
 ## 2. 需要脚本时，用简报生成骨架
 
-把确认过的判断写入 JSON。`root_problem` 与 `root_confirmed` 记录要解决的问题和确认状态。`user_result`、`recurring_job`、`inputs`、`outputs`、`boundaries` 和 `success_signals` 说明工作与验收要求。用 `triggers` 和 `near_neighbors` 举例说明何时该用、何时应退出。
+把确认过的判断写入 JSON。`root_problem` 和 `root_confirmed` 记录问题和确认状态。用 `user_result`、`recurring_job`、`inputs`、`outputs` 和 `success_signals` 说明工作与验收要求。用 `triggers` 和 `near_neighbors` 举例说明何时该用、何时应退出。
+
+用 `boundaries` 写职责边界，`constraints` 写执行中必须满足的条件，`permissions` 写授权范围。多条要求用数组逐条列出。旧简报的 `exclusions` 和 `non_goals` 会合并到 `boundaries`。需要保留排版的输出样例放在 `output_example`。
 
 ```text
 python <ENGINE_ROOT>/scripts/ye.py intent --brief-file brief.json
 python <ENGINE_ROOT>/scripts/ye.py create "<显示名>" --slug <name> --brief-file brief.json --require-ready
 ```
 
-`intent` 负责检查字段和排列待确认的问题。`--require-ready` 在缺少必要字段时停止创建。省略它可以生成草稿。只有阶段列表 `components` 时默认采用 `workflow-pack`。若有独立子职责，通过 `composition.children`、`router` 或 `independent_triggers` 声明。
+`intent` 检查字段并列出待确认的问题。多个阶段列在 `components` 时，默认建议 `workflow-pack`。独立子职责可在 `composition` 下声明 `children`、`router` 或 `independent_triggers`。
+
+`create` 生成单个入口的骨架。加上 `--require-ready` 可在缺少必要信息时停止创建。需要多个独立入口时，按[流程与状态](composition-and-state.md)用 `package-init` 创建。
 
 ## 3. 研究同类 Skill
 

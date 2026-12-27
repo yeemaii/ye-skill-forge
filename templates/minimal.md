@@ -25,6 +25,8 @@
 - 工具：{tools}
 - 权限：{permissions}
 
+{output_example}
+
 ## 执行步骤
 
 {reusable_method}

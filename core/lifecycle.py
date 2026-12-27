@@ -2,6 +2,7 @@
 
 import ast
 import contextlib
+import filecmp
 import hashlib
 import json
 import os
@@ -19,6 +20,7 @@ from core.skill_utils import (
     ENV_TEMPLATES,
     GENERATED_DIRS,
     LOCAL_FILES,
+    PACKAGE_TYPES,
     TARGETS,
     TARGET_ALIASES,
     extract_markdown_headings,
@@ -30,7 +32,10 @@ from core.skill_utils import (
 )
 from core.adapters import adapt_target
 from core.behavior import summarize_evidence
-from core.package import handoff_check, package_children, read_skill_manifest, route_eval, validate_package
+from core.package import (
+    distribution_files, handoff_check, package_children, read_skill_manifest, route_eval,
+    validate_package, validate_target,
+)
 
 
 SECRET_PATTERNS = (
@@ -140,29 +145,13 @@ def package_manifest(root):
 
 
 def is_skill_package(root):
-    return package_manifest(root).get("package_type") in ("skill-package", "skill-family")
-
-
-def _source_files(root):
-    """Use the same declared top-level entries for evidence, compilation and packaging."""
-    entries = package_manifest(root).get("source_entries")
-    if entries is not None:
-        if (not isinstance(entries, list) or not entries or
-                any(not isinstance(e, str) or not e.strip() or e in (".", "..") or "/" in e or "\\" in e for e in entries)):
-            raise ValueError("source_entries 应列出根目录下的文件名或目录名")
-        entries = set(entries)
-        for name in ("SKILL.md", "manifest.json", "package.json"):
-            if (Path(root) / name).is_file() and name not in entries:
-                raise ValueError(f"source_entries 缺少 {name}")
-    for path, rel in iter_source_files(root):
-        if entries is None or rel.parts[0] in entries:
-            yield path, rel
+    return package_manifest(root).get("package_type") in PACKAGE_TYPES
 
 
 def tree_sha256(root):
     digest = hashlib.sha256()
     entries = []
-    for path, rel in _source_files(root):
+    for path, rel in distribution_files(root, include_tests=True):
         entries.append((rel.as_posix(), path))
     for rel_name, path in sorted(entries):
         digest.update(rel_name.encode("utf-8"))
@@ -170,14 +159,6 @@ def tree_sha256(root):
         digest.update(path.read_bytes())
         digest.update(b"\0")
     return digest.hexdigest()
-
-
-def _distribution_files(root, *, include_tests=False):
-    return [
-        (path, rel)
-        for path, rel in _source_files(root)
-        if include_tests or "tests" not in rel.parts
-    ]
 
 
 def build_skill_ir(root):
@@ -790,7 +771,15 @@ def validate_behavior_evidence(root, evidence):
     """Bind supplied observations to source without grading or executing them."""
     root = Path(root).resolve()
     result = summarize_evidence(evidence)
-    if isinstance(evidence, dict) and evidence.get("source_sha256") != tree_sha256(root):
+    if not result["ok"]:
+        return result
+    try:
+        current = tree_sha256(root)
+    except (OSError, ValueError) as exc:
+        result["findings"].append({"code": "source-unavailable", "message": str(exc)})
+        result.update(ok=False, status="invalid", behavior_verified=False)
+        return result
+    if evidence.get("source_sha256") != current:
         result["findings"].append({"code": "stale-source", "message": "行为证据绑定的源摘要与当前 Skill 不一致"})
         result.update(ok=False, status="invalid", behavior_verified=False)
     return result
@@ -803,18 +792,16 @@ def record_behavior_evidence(root, evidence_file):
     if is_within(evidence_path, root) and root / "reports" not in evidence_path.parents:
         raise ValueError("行为证据输入应放在 Skill 目录外，或放在 reports/ 下；不要把私有证据打进源包")
     evidence = read_json(evidence_path, None)
-    if not isinstance(evidence, dict):
-        return write_report(root, "behavior_evidence", {"ok": False, "status": "invalid", "error": "证据文件必须是 JSON 对象", "evidence_status": "invalid-input"}, "行为证据")
     result = validate_behavior_evidence(root, evidence)
-    if result["ok"]:
-        stored = dict(evidence)
-        stored.update({key: value for key, value in result.items() if key != "cases"})
-        stored["recorded_at"] = utc_now()
-        stored["evidence_status"] = "version-bound;语义判断由声明的评审方式负责"
-        write_report(root, "behavior_evidence", stored, "行为证据")
-        return {**result, "recorded_at": stored["recorded_at"], "evidence_status": stored["evidence_status"]}
-    result["evidence_status"] = "invalid-input"
-    return write_report(root, "behavior_evidence", result, "行为证据")
+    if not result["ok"]:
+        return {**result, "evidence_status": "invalid-input"}
+    # Failed observations are valid evidence. Rejected imports must never replace it.
+    stored = dict(evidence)
+    stored.update({key: value for key, value in result.items() if key != "cases"})
+    stored["recorded_at"] = utc_now()
+    stored["evidence_status"] = "version-bound;语义判断由声明的评审方式负责"
+    write_report(root, "behavior_evidence", stored, "行为证据")
+    return {**result, "recorded_at": stored["recorded_at"], "evidence_status": stored["evidence_status"]}
 
 
 def behavior_evidence(root):
@@ -830,17 +817,34 @@ def behavior_evidence(root):
     return result
 
 
+def _delivery_path(root, path):
+    return (Path(root) / Path(path).expanduser()).resolve()
+
+
 def _safe_output_dir(root, output_dir):
     root = Path(root).resolve()
-    output = Path(output_dir).expanduser()
-    if not output.is_absolute():
-        output = root / output
-    output = output.resolve()
+    output = _delivery_path(root, output_dir)
     if output == root:
         raise ValueError("输出目录不能等于 skill 源目录")
     if root in output.parents and output.relative_to(root).parts[0] != "dist":
         raise ValueError("源目录内的交付输出必须位于 dist/；也可以选用源目录外的新目录")
     return output
+
+
+def _delivery_sources(root, output, *, include_tests, validate_structure=True):
+    """Compile and package the exact files checked before writing any output."""
+    trust = trust_audit(root, persist=False)
+    if not trust["ok"]:
+        codes = ", ".join(sorted({item["code"] for item in trust["findings"] if item["severity"] == "block"}))
+        raise ValueError(f"信任扫描发现阻断项（{codes or 'trust-block'}），无法交付")
+    sources = distribution_files(root, include_tests=include_tests)
+    errors = [item for item in validate_target(root, files=sources) if item["severity"] == "error"]
+    if validate_structure and errors:
+        detail = "。".join(item["message"] for item in errors)
+        raise ValueError(f"Skill 结构无效，无法交付。{detail}")
+    if any(output in source.parents for source, _ in sources):
+        raise ValueError("输出目录包含源文件，请选择空目录或 dist 下的新目录")
+    return sources, errors
 
 
 def compile_targets(root, output_dir=None, targets=None, *, include_tests=False):
@@ -851,22 +855,8 @@ def compile_targets(root, output_dir=None, targets=None, *, include_tests=False)
     if invalid:
         raise ValueError(f"未知目标: {', '.join(invalid)}")
     manifest = package_manifest(root)
-    if is_skill_package(root):
-        validation = validate_package(root)
-        if not validation["ok"]:
-            raise ValueError("SkillPackage 结构无效，先运行 package-validate")
-    else:
-        findings = validate_skill(root)
-        if any(item["severity"] == "error" for item in findings):
-            raise ValueError("Skill 结构无效，先运行 validate")
-    trust = trust_audit(root, persist=False)
-    if not trust["ok"]:
-        codes = ", ".join(sorted({item["code"] for item in trust.get("findings", []) if item.get("severity") == "block"}))
-        raise ValueError(f"信任扫描发现阻断项（{codes or 'trust-block'}）；拒绝编译进分发目标")
-    # 在复制前固定源列表，避免自定义输出目录被递归编译进自身。
-    sources = _distribution_files(root, include_tests=include_tests)
-    if any(output == source.parent or output in source.parents for source, _rel in sources):
-        raise ValueError("输出目录包含源文件；请选择空目录或 dist 下的新目录")
+    sources, _ = _delivery_sources(root, output, include_tests=include_tests)
+    source_hash = tree_sha256(root)
     output.mkdir(parents=True, exist_ok=True)
     results = []
     for target in targets:
@@ -881,7 +871,7 @@ def compile_targets(root, output_dir=None, targets=None, *, include_tests=False)
             shutil.copy2(source, destination)
         adapter = {
             "target": target,
-            "source_sha256": tree_sha256(root),
+            "source_sha256": source_hash,
             **adapt_target(target_dir, target),
         }
         write_json(target_dir / "adapter.json", adapter)
@@ -890,39 +880,23 @@ def compile_targets(root, output_dir=None, targets=None, *, include_tests=False)
     return write_report(root, "compiled_targets", report, "目标编译")
 
 
-def package_skill(root, output_dir=None, make_zip=True, *, validate_structure=False, include_tests=False):
-    root = Path(root).resolve()
-    output = _safe_output_dir(root, output_dir or root / "dist")
-    trust = trust_audit(root, persist=False)
-    if not trust["ok"]:
-        codes = ", ".join(sorted({item["code"] for item in trust.get("findings", []) if item.get("severity") == "block"}))
-        raise ValueError(f"信任扫描发现阻断项（{codes or 'trust-block'}）；拒绝打包")
-    sources = _distribution_files(root, include_tests=include_tests)
-    if is_skill_package(root):
-        pkg_validation = validate_package(root)
-        structure_ok = bool(pkg_validation["ok"])
-        structure_findings = pkg_validation.get("findings", [])
-    else:
-        structure_findings = list(validate_skill(root))
-        nested_entries = [rel.as_posix() for _path, rel in sources if rel.name == "SKILL.md" and rel != Path("SKILL.md")]
-        for entry in nested_entries:
-            structure_findings.append({"severity": "error", "code": "undeclared-entry", "path": entry, "message": f"单 Skill 包含未声明的嵌套 SKILL.md: {entry}"})
-        structure_ok = not any(item["severity"] == "error" for item in structure_findings)
-    if validate_structure and not structure_ok:
-        detail = "; ".join(item.get("message", item.get("code", "invalid")) for item in structure_findings if item.get("severity") == "error")
-        raise ValueError(f"Skill 结构无效，拒绝打包: {detail}")
-    if any(output == source.parent or output in source.parents for source, _rel in sources):
-        raise ValueError("输出目录包含源文件；请选择空目录或 dist 下的新目录")
+def _archive_name(root):
     name = package_manifest(root).get('name', root.name)
     if not isinstance(name, str) or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", name):
         raise ValueError("归档名称必须是合法 Skill 名称")
-    archive = output / f"{name}.zip"
+    return f"{name}.zip"
+
+
+def package_skill(root, output_dir=None, make_zip=True, *, validate_structure=False, include_tests=False):
+    root = Path(root).resolve()
+    output = _safe_output_dir(root, output_dir or root / "dist")
+    sources, errors = _delivery_sources(root, output, include_tests=include_tests, validate_structure=validate_structure)
+    structure_ok = not errors
+    archive = output / _archive_name(root)
     if make_zip:
         output.mkdir(parents=True, exist_ok=True)
         with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as handle:
             for path, rel in sources:
-                if rel.as_posix().startswith("dist/"):
-                    continue
                 handle.write(path, rel.as_posix())
         with zipfile.ZipFile(archive) as check:
             for info in check.infolist():
@@ -935,7 +909,7 @@ def package_skill(root, output_dir=None, make_zip=True, *, validate_structure=Fa
     result = {
         "ok": structure_ok and (archive.is_file() if make_zip else True),
         "structure_ok": structure_ok,
-        "structure_findings": [item for item in structure_findings if item.get("severity") == "error"],
+        "structure_findings": errors,
         "archive": str(archive) if make_zip else None,
         "source_sha256": tree_sha256(root),
         "entries": entry_count,
@@ -947,25 +921,35 @@ def package_skill(root, output_dir=None, make_zip=True, *, validate_structure=Fa
 
 def install_simulate(root, package_dir):
     root = Path(root).resolve()
-    package_dir = Path(package_dir).expanduser().resolve()
-    archives = sorted(package_dir.glob("*.zip")) if package_dir.is_dir() else [package_dir]
-    if not archives:
-        return write_report(root, "install_simulation", {"ok": False, "error": "未找到 zip 归档", "evidence_status": "missing"}, "安装模拟")
-    expected = package_dir / f"{package_manifest(root).get('name', root.name)}.zip"
-    if expected in archives:
-        archive = expected
-    elif len(archives) == 1:
-        archive = archives[0]
-    else:
-        raise ValueError("目录含多个归档且没有匹配名称；请指定准确 zip 文件")
+    path = _delivery_path(root, package_dir)
+    archive = path / _archive_name(root) if path.is_dir() else path
+
+    def reject(message):
+        return write_report(root, "install_simulation", {
+            "ok": False, "archive": str(archive), "error": message, "evidence_status": "rejected",
+        }, "安装模拟")
+
+    if not archive.is_file():
+        return reject(f"未找到目标归档: {archive}")
     with tempfile.TemporaryDirectory(prefix="ye-install-") as temp:
         temp_root = Path(temp).resolve()
         with zipfile.ZipFile(archive) as handle:
+            names = [info.filename for info in handle.infolist() if not info.is_dir()]
+            include_tests = any("tests" in Path(name).parts for name in names)
+            try:
+                files = distribution_files(root, include_tests=include_tests)
+            except ValueError as exc:
+                return reject(str(exc))
+            # Match the entire distribution, even if another ZIP has the expected name.
+            if sorted(names) != sorted(rel.as_posix() for _, rel in files):
+                return reject("归档文件清单与目标 Skill 不一致")
             for info in handle.infolist():
-                target = (temp_root / info.filename).resolve()
-                if target != temp_root and temp_root not in target.parents:
-                    return write_report(root, "install_simulation", {"ok": False, "error": f"路径穿越: {info.filename}", "evidence_status": "executed"}, "安装模拟")
+                if not is_within(temp_root / info.filename, temp_root):
+                    return reject(f"归档路径超出安装目录: {info.filename}")
             handle.extractall(temp_root)
+        for source, rel in files:
+            if not filecmp.cmp(source, temp_root / rel, shallow=False):
+                return reject(f"归档与当前目标的内容不一致: {rel.as_posix()}")
         if is_skill_package(temp_root):
             validation = validate_package(temp_root)
             routes = route_eval(temp_root)

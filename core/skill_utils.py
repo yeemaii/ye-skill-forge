@@ -1,12 +1,15 @@
 """Shared parsing and validation helpers for skill packages."""
 
 import json
+import posixpath
 import re
 from pathlib import Path
+from urllib.parse import unquote
 
 import yaml
 
 
+PACKAGE_TYPES = ("skill-package", "skill-family")
 TARGET_ALIASES = {"openai": "codex", "claude": "claude-code", "agent-skills-compatible": "generic", "vscode": "generic"}
 TARGETS = ("codex", "claude-code", "generic", *TARGET_ALIASES)
 NAME_PATTERN = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
@@ -173,7 +176,7 @@ def validate_skill(skill_path):
                         for field in ("root_problem", "user_result", "triggers", "near_neighbors", "success_signals"):
                             if not design.get(field):
                                 add("warning", "design-missing", f"manifest.design.{field} lacks concrete design evidence.")
-                if "package_type" in manifest and manifest.get("package_type") not in {"skill-package", "skill-family"}:
+                if "package_type" in manifest and manifest.get("package_type") not in PACKAGE_TYPES:
                     add("error", "package-type", "manifest.json package_type must be skill-package or skill-family.")
 
     package_file = root / "package.json"
@@ -185,7 +188,7 @@ def validate_skill(skill_path):
         else:
             if not isinstance(package_data, dict):
                 add("error", "package-shape", "package.json must contain a JSON object.")
-            elif "package_type" in package_data and package_data.get("package_type") not in {"skill-package", "skill-family"}:
+            elif "package_type" in package_data and package_data.get("package_type") not in PACKAGE_TYPES:
                 add("error", "package-type", "package.json package_type must be skill-package or skill-family.")
 
     interface_file = root / "agents" / "interface.yaml"
@@ -278,6 +281,34 @@ def iter_source_files(root):
         if path.is_symlink() or root not in path.resolve().parents:
             raise ValueError(f"源文件不能通过链接超出包边界: {rel}")
         yield path, rel
+
+
+def check_local_links(files, entrypoints):
+    """Follow relative Markdown links from active entrypoints within the actual file set."""
+    sources = {rel.as_posix(): path for path, rel in files}
+    pending = [name for name in entrypoints if name in sources]
+    visited = set()
+    while pending:
+        name = pending.pop()
+        if name in visited:
+            continue
+        visited.add(name)
+        text = sources[name].read_text(encoding="utf-8-sig", errors="replace")
+        # Examples in fenced blocks or inline code are data, not dependencies.
+        text = re.sub(r"(?ms)^ {0,3}(`{3,}|~{3,})[^\n]*\n.*?^ {0,3}\1[`~]*[ \t]*$", "", text)
+        text = re.sub(r"(`+)[^`\n]*\1", "", text)
+        # Inline destinations may include parentheses, angle brackets or a quoted title.
+        for link in re.findall(r"\[[^\]\n]*\]\(((?:[^()\n]|\([^()\n]*\))*)\)", text):
+            target = re.split(r"""[?#]|\s+["']""", link.strip(), maxsplit=1)[0].strip("<>")
+            if not target or re.match(r"^(?:[a-zA-Z][\w+.-]*:|/)", target):
+                continue
+            rel = posixpath.normpath(posixpath.join(posixpath.dirname(name), unquote(target).replace("\\", "/")))
+            if rel not in sources:
+                if rel == "." or any(path.startswith(rel + "/") for path in sources):
+                    continue
+                raise ValueError(f"{name} 引用了交付包中缺失的文件 {rel}，请核对路径和 source_entries")
+            if rel.lower().endswith((".md", ".markdown")):
+                pending.append(rel)
 
 
 def extract_markdown_headings(body):

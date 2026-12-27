@@ -7,10 +7,7 @@ import re
 import yaml
 
 from core.package import local_path, read_skill_manifest, validate_package
-from core.skill_utils import NAME_PATTERN, TARGET_ALIASES, load_skill, validate_skill
-
-
-PACKAGE_TYPES = ("skill-package", "skill-family")
+from core.skill_utils import NAME_PATTERN, PACKAGE_TYPES, TARGET_ALIASES, load_skill, validate_skill
 
 
 def _read_yaml_object(path):

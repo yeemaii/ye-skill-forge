@@ -10,7 +10,7 @@ from pathlib import Path, PureWindowsPath
 from typing import Any, Dict, List
 
 from core.generator import generate_frontmatter, generate_skill
-from core.skill_utils import NAME_PATTERN, is_within, iter_source_files, load_skill, validate_skill
+from core.skill_utils import NAME_PATTERN, PACKAGE_TYPES, check_local_links, is_within, iter_source_files, load_skill, validate_skill
 
 
 PACKAGE_SCHEMA_VERSION = "1.0"
@@ -45,11 +45,37 @@ def read_skill_manifest(root: Path) -> Dict[str, Any]:
             values[name] = value
     package = values.get("package.json", {})
     manifest = values.get("manifest.json", {})
-    if package.get("package_type") in ("skill-package", "skill-family"):
+    if package.get("package_type") in PACKAGE_TYPES:
         return package
-    if manifest.get("package_type") in ("skill-package", "skill-family"):
+    if manifest.get("package_type") in PACKAGE_TYPES:
         return manifest
     return manifest or (package if "package_type" in package else {})
+
+
+def distribution_files(root, *, include_tests=False):
+    """Use the same declared top-level entries for evidence, compilation and packaging."""
+    root = Path(root).resolve()
+    manifest = read_skill_manifest(root)
+    entries = manifest.get("source_entries")
+    if entries is not None:
+        if (not isinstance(entries, list) or not entries or
+                any(not isinstance(e, str) or not e.strip() or e in (".", "..") or "/" in e or "\\" in e for e in entries)):
+            raise ValueError("source_entries 应列出根目录下的文件名或目录名")
+        entries = set(entries)
+        for name in ("SKILL.md", "manifest.json", "package.json"):
+            if (Path(root) / name).is_file() and name not in entries:
+                raise ValueError(f"source_entries 缺少 {name}")
+    files = [
+        (path, rel) for path, rel in iter_source_files(root)
+        if (entries is None or rel.parts[0] in entries) and (include_tests or "tests" not in rel.parts)
+    ]
+    starts = ["SKILL.md"]
+    if manifest.get("package_type") in PACKAGE_TYPES:
+        router = local_path(root, manifest.get("router")).relative_to(root)
+        starts.append((router / "SKILL.md").as_posix())
+        starts.extend(child["path"] + "/SKILL.md" for child in package_children(root, manifest))
+    check_local_links(files, starts)
+    return files
 
 
 def package_children(root: Path, manifest: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -74,7 +100,7 @@ def package_children(root: Path, manifest: Dict[str, Any]) -> List[Dict[str, Any
     return result
 
 
-def validate_package(package_path: str | Path) -> Dict[str, Any]:
+def validate_package(package_path: str | Path, *, files=None) -> Dict[str, Any]:
     root = Path(package_path).expanduser().resolve()
     manifest = read_skill_manifest(root)
     findings = []
@@ -82,7 +108,7 @@ def validate_package(package_path: str | Path) -> Dict[str, Any]:
         return {"ok": False, "package": str(root), "findings": [{"severity": "error", "code": "package-dir", "message": "包目录不存在"}]}
     if not manifest:
         findings.append({"severity": "error", "code": "package-manifest", "message": "需要 package.json 或含 package_type 的 manifest.json"})
-    if manifest.get("package_type") not in ("skill-package", "skill-family"):
+    if manifest.get("package_type") not in PACKAGE_TYPES:
         findings.append({"severity": "error", "code": "package-type", "message": "包清单必须声明 package_type=skill-package 或 skill-family"})
     pkg_name = manifest.get("name")
     if not isinstance(pkg_name, str) or len(pkg_name) > 64 or not NAME_PATTERN.fullmatch(pkg_name):
@@ -144,6 +170,9 @@ def validate_package(package_path: str | Path) -> Dict[str, Any]:
     missing_handoff = [key for key in ("input", "output", "state") if not isinstance(handoff, dict) or not isinstance(handoff.get(key), str) or not handoff[key].strip()]
     if missing_handoff:
         findings.append({"severity": "error", "code": "handoff-contract", "message": f"交接契约缺少非空字段: {', '.join(missing_handoff)}"})
+    allowed_entries = {root / "SKILL.md", router_root / "SKILL.md"}
+    allowed_entries.update(path / "SKILL.md" for path in paths)
+    required_files = set(allowed_entries)
     shared = manifest.get("shared", [])
     if not isinstance(shared, list):
         findings.append({"severity": "error", "code": "shared-contract", "message": "shared 必须是包内资源路径列表"})
@@ -151,20 +180,25 @@ def validate_package(package_path: str | Path) -> Dict[str, Any]:
         for item in shared:
             try:
                 resource = local_path(root, item)
+                required_files.add(resource)
                 if not resource.is_file():
                     raise ValueError(f"共享资源不存在: {item}")
             except ValueError as exc:
                 findings.append({"severity": "error", "code": "shared-path", "message": str(exc)})
     if "shared" not in manifest:
         findings.append({"severity": "warning", "code": "shared-contract", "message": "未声明 shared 资源边界；共享知识应显式列出"})
-    # Check the same source boundary as packaging, excluding local builds/state.
-    allowed_entries = {root / "SKILL.md", router_root / "SKILL.md"}
-    allowed_entries.update(Path(child["absolute_path"]) / "SKILL.md" for child in children)
     try:
-        for path, relative in iter_source_files(root):
+        if files is None:
+            files = distribution_files(root)
+        included = {path for path, _ in files}
+        for path in required_files - included:
+            if path.is_file():
+                findings.append({"severity": "error", "code": "package-resource",
+                                 "message": f"交付包遗漏了声明的资源: {path.relative_to(root).as_posix()}"})
+        for path, relative in files:
             if relative.name == "SKILL.md" and path not in allowed_entries:
                 findings.append({"severity": "error", "code": "undeclared-entry", "path": relative.as_posix(), "message": "活动 SKILL.md 必须声明为 Router 或子 Skill；教学案例使用 SKILL.example.md"})
-    except ValueError as exc:
+    except (OSError, ValueError) as exc:
         findings.append({"severity": "error", "code": "package-source-boundary", "message": str(exc)})
     return {
         "ok": not any(i["severity"] == "error" for i in findings) and router_result["ok"] and all(i["ok"] for i in child_results),
@@ -177,6 +211,40 @@ def validate_package(package_path: str | Path) -> Dict[str, Any]:
         "findings": findings,
         "evidence_status": "executed-structure",
     }
+
+
+def package_findings(result):
+    """Keep the path of any invalid child when reporting a family as a single target."""
+    findings = list(result["findings"])
+    members = [{"path": result.get("router"), **result.get("router_result", {})}, *result.get("children", [])]
+    if result.get("root_entry_result"):
+        members.append({"path": "SKILL.md", **result["root_entry_result"]})
+    for member in members:
+        findings.extend({**item, "path": member["path"]} for item in member.get("findings", [])
+                        if item["severity"] == "error")
+    return findings
+
+
+def validate_target(root, *, files=None):
+    """Check active entries and resources against the file set chosen for delivery."""
+    root = Path(root).expanduser().resolve()
+    if read_skill_manifest(root).get("package_type") in PACKAGE_TYPES:
+        return package_findings(validate_package(root, files=files))
+    findings = validate_skill(root)
+    if any(item["severity"] == "error" for item in findings):
+        return findings
+    try:
+        if files is None:
+            files = distribution_files(root)
+        for _, rel in files:
+            if rel.name == "SKILL.md" and len(rel.parts) > 1:
+                findings.append({"severity": "error", "code": "undeclared-entry", "path": rel.as_posix(),
+                                 "message": f"单 Skill 包含未声明的嵌套入口: {rel.as_posix()}"})
+    except (OSError, ValueError) as exc:
+        findings.append({"severity": "error", "code": "missing-resource", "message": str(exc)})
+    if any(item["severity"] == "error" for item in findings):
+        return [item for item in findings if item["code"] != "valid"]
+    return findings
 
 
 def route_eval(package_path: str | Path) -> Dict[str, Any]:
