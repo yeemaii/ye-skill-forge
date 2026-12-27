@@ -44,7 +44,7 @@ python <ENGINE_ROOT>/scripts/ye.py release-check <target> --package-dir dist [--
 
 **归档时**，`compile` 和 `package` 默认排除 `reports/`、`dist/`、`.ye/`、`.git/`、`tests/`、虚拟环境、编辑器状态和私有环境文件。若清单声明了 `source_entries`，源文件摘要、编译和归档只收录列出的顶层文件和目录，仍然排除本地状态，权限扫描覆盖范围不变。环境文件只保留通过检查的 `.env.example`、`.env.sample` 和 `.env.template`。需要附测试时用 `--include-tests`。只检查结构时可给 `package` 加 `--no-zip`。
 
-`validate` 沿活动入口中的 Markdown 相对链接核对文件是否随包交付，也检查多 Skill 包声明的共享文件。脚本动态读取的资源还需实际运行验证。
+`validate` 从活动入口出发，沿 Markdown 的行内链接和引用式链接核对本地文件是否随包交付，也检查多 Skill 包声明的共享文件。脚本动态读取的资源还需实际运行验证。
 
 **模拟安装时**，`install-simulate` 在指定目录查找目标的同名 ZIP，也可直接指定 ZIP 文件。它核对文件清单，在临时目录解压并逐个比对内容，再检查结构。单 Skill 只能有一个活动入口，示例用 `SKILL.example.md`。多 Skill 包还要检查路由和交接。许可证取自目标目录。分发 Ye 时附带根目录的 `LICENSE`，用户创建的 Skill 不继承该许可证。
 

@@ -283,6 +283,36 @@ def iter_source_files(root):
         yield path, rel
 
 
+def _markdown_destinations(text):
+    """Resolve inline and reference links in the document that defines them."""
+    # Examples in fenced blocks or inline code are data, not dependencies.
+    text = re.sub(r"(?ms)^ {0,3}(`{3,}|~{3,})[^\n]*\n.*?^ {0,3}\1[`~]*[ \t]*$", "", text)
+    text = re.sub(r"(`+)[^`\n]*\1", "", text)
+    definitions = {}
+
+    def label(value):
+        return " ".join(value.split()).casefold()
+
+    def collect(match):
+        definitions.setdefault(label(match[1]), match[2])
+        return ""
+
+    # Only references used in the prose make a definition a dependency.
+    definition = r"(?m)^ {0,3}\[([^\[\]\n]+)\]:[ \t]*(?:\n[ \t]*)?(<[^>\n]*>|\S+)[^\n]*$"
+    text = re.sub(definition, collect, text)
+    link = (
+        r"(?<!\\)\[([^\[\]\n]*)\]"            # [caption] alone is a shortcut reference
+        r"(?:\(((?:[^()\n]|\([^()\n]*\))*)\)"  # (destination), including a pair of parentheses
+        r"|\[([^\[\]\n]*)\])?"                # [label] or []
+    )
+    for match in re.finditer(link, text):
+        caption, inline, reference = match.groups()
+        if inline is not None:
+            yield inline
+        elif destination := definitions.get(label(reference or caption)):
+            yield destination
+
+
 def check_local_links(files, entrypoints):
     """Follow relative Markdown links from active entrypoints within the actual file set."""
     sources = {rel.as_posix(): path for path, rel in files}
@@ -294,11 +324,7 @@ def check_local_links(files, entrypoints):
             continue
         visited.add(name)
         text = sources[name].read_text(encoding="utf-8-sig", errors="replace")
-        # Examples in fenced blocks or inline code are data, not dependencies.
-        text = re.sub(r"(?ms)^ {0,3}(`{3,}|~{3,})[^\n]*\n.*?^ {0,3}\1[`~]*[ \t]*$", "", text)
-        text = re.sub(r"(`+)[^`\n]*\1", "", text)
-        # Inline destinations may include parentheses, angle brackets or a quoted title.
-        for link in re.findall(r"\[[^\]\n]*\]\(((?:[^()\n]|\([^()\n]*\))*)\)", text):
+        for link in _markdown_destinations(text):
             target = re.split(r"""[?#]|\s+["']""", link.strip(), maxsplit=1)[0].strip("<>")
             if not target or re.match(r"^(?:[a-zA-Z][\w+.-]*:|/)", target):
                 continue

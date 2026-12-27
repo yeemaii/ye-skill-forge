@@ -3,7 +3,7 @@ name: ye-skill-forge
 description: 创建、审查、精修和验证可复用的 Agent Skill。适用于从材料提炼工作方法、根据使用反馈判断该改哪里、维护多阶段工作流或多 Skill 家族，以及按需打包和适配客户端。直接执行某项业务时使用对应的业务 Skill。
 metadata:
   author: Ye
-  version: "2.8.1"
+  version: "2.8.2"
   language: zh-CN
 ---
 

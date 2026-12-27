@@ -35,7 +35,7 @@ from core.lifecycle import (
 )
 from scripts.create import create_package, default_skill_output
 from scripts.evaluate import evaluate_skill
-from core.intent import clarify, compact_fields, unique_lines
+from core.intent import clarify, success_criteria, unique_lines
 from core.package import create_package_scaffold, handoff_check, route_eval, validate_package, validate_target
 from core.review import review_skill
 from core.behavior import compare_evidence
@@ -115,9 +115,8 @@ def command_create(args):
             data["success_signals"] = explicit_signals
         cleaned_checks = unique_lines(args.quality_check)
         if cleaned_checks:
-            base_signals = compact_fields(data.get("success_signals")) or unique_lines(data.get("quality_standards"))
+            data["success_signals"] = unique_lines(success_criteria(data), cleaned_checks)
             data["quality_standards"] = cleaned_checks
-            data["success_signals"] = unique_lines(base_signals, cleaned_checks)
         if args.root_confirmed:
             data["root_confirmed"] = True
         else:

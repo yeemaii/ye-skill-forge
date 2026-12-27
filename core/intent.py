@@ -38,10 +38,20 @@ def unique_lines(*sources: Any) -> List[str]:
     return result
 
 
-def compact_fields(value: Any, *, split_commas=True) -> List[str]:
-    """Split compact lists. Commas in input descriptions and output formats are literal."""
-    separators = r"[\n;,；]+" if split_commas else r"[\n;；]+"
-    return unique_lines(re.split(separators, value) if isinstance(value, str) else value)
+def _names(value: Any) -> List[str]:
+    """Tool and component names may use a comma-separated shorthand."""
+    return unique_lines(re.split(r"[\n,;；]+", value) if isinstance(value, str) else value)
+
+
+def _brief_items(value: Any) -> List[str]:
+    """Keep array items intact. Legacy briefs also use semicolons between words."""
+    if isinstance(value, str):
+        value = re.sub(r"(?<=\w)[ \t]*[;；][ \t]*(?=\w)", "\n", value)
+    return unique_lines(value)
+
+
+def success_criteria(brief: Dict[str, Any]) -> List[str]:
+    return _brief_items(brief.get("success_signals")) or unique_lines(brief.get("quality_standards"))
 
 
 def choose_design_pattern(data: Dict[str, Any]) -> str:
@@ -51,8 +61,8 @@ def choose_design_pattern(data: Dict[str, Any]) -> str:
         composition = {"requested": composition}
     if not isinstance(composition, dict):
         composition = {}
-    children = compact_fields(composition.get("children"))
-    components = compact_fields(data.get("components"))
+    children = _names(composition.get("children"))
+    components = _names(data.get("components"))
     if children or composition.get("router") or composition.get("independent_triggers"):
         return "skill-family"
     if len(components) > 1 or data.get("delegation") or composition.get("stages"):
@@ -82,18 +92,18 @@ def build_intent_model(brief: Dict[str, Any]) -> Dict[str, Any]:
         or brief.get("method")
     )
     recurring_job = _text(brief.get("recurring_job") or brief.get("job"))
-    inputs = compact_fields(brief.get("inputs")) or compact_fields(brief.get("input_description"), split_commas=False)
-    outputs = compact_fields(brief.get("outputs")) or compact_fields(brief.get("output_format"), split_commas=False)
+    inputs = _brief_items(brief.get("inputs")) or _brief_items(brief.get("input_description"))
+    outputs = _brief_items(brief.get("outputs")) or _brief_items(brief.get("output_format"))
     boundaries = unique_lines(brief.get("boundaries"), brief.get("exclusions"), brief.get("non_goals"))
-    success = compact_fields(brief.get("success_signals")) or unique_lines(brief.get("quality_standards"))
+    success = success_criteria(brief)
     triggers = unique_lines(brief.get("triggers") or brief.get("trigger_examples"))
     near = unique_lines(brief.get("near_neighbors") or brief.get("near_neighbor"))
     constraints = unique_lines(brief.get("constraints"))
-    materials = compact_fields(brief.get("materials")) or unique_lines(brief.get("references"))
-    tools = compact_fields(brief.get("tools") or brief.get("tooling"))
+    materials = unique_lines(brief.get("materials")) or unique_lines(brief.get("references"))
+    tools = _names(brief.get("tools") or brief.get("tooling"))
     permissions = unique_lines(brief.get("permissions") or brief.get("authorization"))
-    evidence = compact_fields(brief.get("evidence") or brief.get("evidence_sources"))
-    components = compact_fields(brief.get("components"))
+    evidence = unique_lines(brief.get("evidence") or brief.get("evidence_sources"))
+    components = _names(brief.get("components"))
     composition = brief.get("composition") or {}
     if isinstance(composition, str):
         composition = {"requested": composition}

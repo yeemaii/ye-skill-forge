@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT))
 from core.behavior import compare_evidence, summarize_evidence
 from core.generator import generate_interface
 from core.lifecycle import atlas, build_skill_ir, compile_targets, install_simulate, package_manifest, package_skill, record_behavior_evidence, tree_sha256, upgrade_check
-from core.package import create_package_scaffold, validate_package
+from core.package import create_package_scaffold, validate_package, validate_target
 from core.review import review_skill
 from core.skill_utils import validate_skill
 from scripts.create import create_package
@@ -110,6 +110,27 @@ class PortabilityBehaviorTests(unittest.TestCase):
             asset.unlink()
             self.assertFalse(review_skill(root, persist=False)["ok"])
             self.assertFalse(install_simulate(root, packed["archive"])["ok"])
+
+    def test_reference_links_follow_used_definitions_in_each_document(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "notes"
+            make_skill(root)
+            original = (root / "SKILL.md").read_text(encoding="utf-8")
+            method = root / "methods/edit guide.md"
+            method.parent.mkdir()
+            for link in ("[手册][Edit   guide]", "[Edit Guide][]", "[Edit Guide]"):
+                with self.subTest(link=link):
+                    method.write_text("[返回][guide]\n\n[guide]: ../SKILL.md\n", encoding="utf-8")
+                    (root / "SKILL.md").write_text(
+                        original + f"\n{link} [web][site] [top]\n\n"
+                        '[edit guide]: <methods/edit guide.md#steps> "说明"\n'
+                        "[site]: https://example.org\n[top]: #start\n[unused]: unused.md\n"
+                        "`[unused]`\n```md\n[unused][]\n```\n", encoding="utf-8")
+                    self.assertTrue(review_skill(root, persist=False)["ok"])
+                    method.write_text("![示例][image]\n\n[image]: ../assets/missing.png\n", encoding="utf-8")
+                    self.assertIn("assets/missing.png", str(validate_target(root)))
+                    with self.assertRaisesRegex(ValueError, "assets/missing.png"):
+                        package_skill(root, validate_structure=True)
 
     def test_declared_shared_resource_must_ship_even_without_a_link(self):
         with tempfile.TemporaryDirectory() as temp:

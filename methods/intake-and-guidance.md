@@ -20,7 +20,9 @@
 
 把确认过的判断写入 JSON。`root_problem` 和 `root_confirmed` 记录问题和确认状态。用 `user_result`、`recurring_job`、`inputs`、`outputs` 和 `success_signals` 说明工作与验收要求。用 `triggers` 和 `near_neighbors` 举例说明何时该用、何时应退出。
 
-用 `boundaries` 写职责边界，`constraints` 写执行中必须满足的条件，`permissions` 写授权范围。多条要求用数组逐条列出。旧简报的 `exclusions` 和 `non_goals` 会合并到 `boundaries`。需要保留排版的输出样例放在 `output_example`。
+用 `boundaries` 写职责边界，`constraints` 写执行中必须满足的条件，`permissions` 写授权范围。旧简报的 `exclusions` 和 `non_goals` 会合并到 `boundaries`。需要保留排版的输出样例放在 `output_example`。
+
+多项内容用 JSON 数组逐条列出。`inputs`、`outputs` 和 `success_signals` 中的逗号按原文保留，字符串仍支持用分号分项。若分号本身属于内容，把整条放进数组。`tools` 和 `components` 等名称列表也支持用逗号分隔。
 
 ```text
 python <ENGINE_ROOT>/scripts/ye.py intent --brief-file brief.json

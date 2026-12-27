@@ -8,7 +8,7 @@ import unittest
 from core.generator import generate_skill
 from core.intent import clarify
 from core.package import create_package_scaffold
-from core.skill_utils import validate_skill
+from core.skill_utils import load_skill, validate_skill
 from scripts.create import create_package
 
 
@@ -62,6 +62,52 @@ class AuthoringTests(unittest.TestCase):
             design = json.loads((root / "manifest.json").read_text(encoding="utf-8"))["design"]
             self.assertEqual(design["outputs"], [data["output_format"]])
             self.assertEqual(design["success_signals"], ["行数一致", "保留顺序"])
+
+    def test_descriptions_and_rules_remain_intact_across_brief_fields(self):
+        header = "CSV header: id,name,price"
+        source = "A transcript, with timestamps"
+        rule = "If the author is unknown, leave the byline blank."
+        for input_key, output_key, check_key in (
+            ("inputs", "outputs", "success_signals"),
+            ("input_description", "output_format", "quality_standards"),
+        ):
+            with self.subTest(output_key=output_key), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp) / "index"
+                data = {"name": "index", "job": "整理采访目录", input_key: source,
+                        output_key: header, check_key: rule, "materials": "Brown, J. (2020)"}
+                create_package(data, root)
+                body = (root / "SKILL.md").read_text(encoding="utf-8")
+                design = json.loads((root / "manifest.json").read_text(encoding="utf-8"))["design"]
+                for key, item in (("inputs", source), ("outputs", header), ("success_signals", rule),
+                                  ("materials", data["materials"])):
+                    self.assertEqual(design[key], [item])
+                    self.assertEqual(body.count(item), 1)
+
+    def test_atomic_list_items_and_compact_names_have_different_grammars(self):
+        rule = "保留原文中的逗号（,）和分号（;）。"
+        formats = ["原文；译文", "id,name;price"]
+        intent = clarify({"outputs": formats, "success_signals": rule, "inputs": "稿件; 附件",
+                          "tools": "reader,writer", "components": "extract,review",
+                          "evidence": "报告第 3, 4 页"})
+        self.assertEqual(intent["inputs"], ["稿件", "附件"])
+        self.assertEqual(intent["outputs"], formats)
+        self.assertEqual(intent["success_signals"], [rule])
+        self.assertEqual(intent["evidence"], ["报告第 3, 4 页"])
+        self.assertEqual(intent["tools"], ["reader", "writer"])
+        self.assertEqual(intent["design_pattern"], "workflow-pack")
+
+    def test_generated_description_respects_existing_sentence_endings(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "caption"
+            data = {"name": "caption", "job": "整理图注。", "non_goals": ["不修图。", "不代为发布。"],
+                    "near_neighbors": ["能否代发？"]}
+            create_package(data, root)
+            description = load_skill(root)[2]["description"]
+            self.assertNotRegex(description, r"[。！？.!?][。；]")
+            self.assertIn("不代为发布。", description)
+            self.assertTrue(description.endswith("能否代发？"))
+            self.assertEqual(json.loads((root / "manifest.json").read_text(encoding="utf-8"))["description"],
+                             description)
 
     def test_optional_sections_and_editor_instructions_stay_out_of_skeletons(self):
         data = {"job": "为故事起名", "output_format": "三个标题"}

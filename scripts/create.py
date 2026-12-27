@@ -126,14 +126,17 @@ def collect_argument_brief(args, slug):
 
 
 def build_description(data):
-    boundaries = "；".join(data["boundaries"])
-    near_neighbors = "；".join(data["near_neighbors"])
-    description = data["recurring_job"].rstrip("。.") + "。"
-    if boundaries:
-        description += f"边界：{boundaries}。"
-    if near_neighbors:
-        description += f"不要用于：{near_neighbors}。"
-    return " ".join(description.split())[:1024]
+    parts = []
+    for label, items in (("", [data["recurring_job"]]), ("边界：", data["boundaries"]),
+                         ("不要用于：", data["near_neighbors"])):
+        if not items:
+            continue
+        parts.append(label)
+        for index, item in enumerate(items, 1):
+            parts.append(item)
+            if not item.endswith(("。", "？", "！", ".", "?", "!", "…")):
+                parts.append("。" if index == len(items) else "；")
+    return " ".join("".join(parts).split())[:1024]
 
 
 def create_package(skill_data, output_dir):
