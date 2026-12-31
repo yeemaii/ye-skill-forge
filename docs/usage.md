@@ -10,7 +10,7 @@
 
 **创建。** 可以从一份材料开始。比如“把这份会议流程做成 Skill。每项决定要能追溯到原话，提议和已确认的决定要分开。”如果需要研究同类做法，说明想比较的问题或给出参考链接。详见[需求与参考](../methods/intake-and-guidance.md)。
 
-**精修。** 说清结果哪里不合适、哪些部分想保留。如果有想试的改法，也可以一起说。例如“这次周报删掉人名索引后好读多了，以后都删吗？”Ye 会先查谁需要这份索引、它从哪一步加进来，再判断该改本次周报、项目模板还是通用方法。详见[反馈与精修](../methods/refinement-and-maintenance.md)。
+**精修。** 可以提供失败案例，也可以直接提出优化目标。例如“周报一直没出错，但手机简报每次都要读完整的归档规范。请减少读取量，保留两种输出各自的引用要求。”Ye 会检查哪些步骤确实需要这些材料，再用原来能完成的任务核对收益和退化。详见[反馈与精修](../methods/refinement-and-maintenance.md)。
 
 **润色。** 说明要改的是指令、示例还是最终产物。要求精简创作 Skill 的说明时，小说正文仍可保留舒缓、细腻的节奏。创建、精修和审查都遵循同一份[写作规范](../methods/domain-design.md#3-写作规范)。
 
@@ -37,7 +37,7 @@ python $ye review .ye/skills/meeting-notes --no-report
 | 检查入口和引用文件 | `validate` 自动识别单个 Skill 和多 Skill 包 |
 | 检查触发案例、输出案例 | `trigger-eval`、`output-eval` |
 | 创建和检查多 Skill 包 | `package-init`、`package-validate`、`route-eval`、`handoff-check`，见[流程与状态](../methods/composition-and-state.md) |
-| 记录实测结果、比较两个版本 | `behavior-evidence`、`behavior-compare`，见[审查与验证](../methods/review-and-verification.md) |
+| 记录实测结果、比较两个版本的表现和用量 | `behavior-evidence`、`behavior-compare`，见[审查与验证](../methods/review-and-verification.md) |
 | 检查权限、适配、归档和升级 | `trust`、`compile`、`package`、`install-simulate`、`upgrade-check`，见[交付与治理](../methods/delivery-and-governance.md) |
 
 `review` 通常把报告写到目标的 `reports/`。只读检查加 `--no-report`。即使审查通过，仍需按改动范围试用，确认原问题得到修复、换材料后仍然有效、关键条件变化时能选对分支、过去的成功例没有退化。打包、安装模拟和升级检查需单独运行。

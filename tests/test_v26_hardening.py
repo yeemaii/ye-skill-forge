@@ -2,6 +2,7 @@
 
 import concurrent.futures
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -963,12 +964,15 @@ class V26HardeningTests(unittest.TestCase):
                 "每周整理会议纪要", "team", "原始记录", "Markdown", "读输入", "", "不发邮件", "", "- 事实有引用", "",
                 "", "", "", "", "", "", "事实有引用", "",
             ]) + "\n"
+            # Match the subprocess's stdin to the UTF-8 payload even on legacy Windows code pages.
             proc_int = subprocess.run(
                 [sys.executable, str(ROOT / "scripts/create.py"), "Interactive", "--slug", "interactive-skill", "--output", str(out_interactive)],
+                env={**os.environ, "PYTHONIOENCODING": "utf-8"},
                 input=stdin_payload, capture_output=True, text=True, encoding="utf-8",
             )
             self.assertEqual(proc_int.returncode, 0, proc_int.stderr)
             int_manifest = json.loads((out_interactive / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(int_manifest["design"]["recurring_job"], "每周整理会议纪要")
             self.assertEqual(int_manifest["owner"], "Unspecified")
             self.assertEqual(load_skill(out_interactive)[2]["metadata"]["author"], "Unspecified")
             self.assertEqual(int_manifest["design"]["success_signals"], ["事实有引用"])

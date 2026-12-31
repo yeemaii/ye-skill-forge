@@ -7,6 +7,7 @@ import re
 
 BEHAVIOR_JUDGES = {"human-review", "model-replay", "same-context-agent", "client-smoke"}
 CASE_STATUSES = {"passed", "failed", "not-run"}
+USAGE_FIELDS = ("input_tokens", "output_tokens", "duration_ms", "tool_call_count")
 
 
 def suite_hash(suite):
@@ -92,6 +93,11 @@ def summarize_evidence(evidence):
             seen.add(case_id)
             if any(case.get(key) != planned[case_id][key] for key in ("input", "expected")):
                 issue("changed-case", f"Input or expected result changed: {case_id}")
+            for field in USAGE_FIELDS:
+                if field not in case:
+                    continue
+                if status == "not-run" or type(case[field]) is not int or case[field] < 0:
+                    issue("case-usage", f"{case_id}.{field} requires an executed case and a nonnegative integer")
     if version == "2" and set(planned) != seen:
         issue("missing-results", "Every planned case must have a result, including not-run cases")
     executed = counts["passed"] + counts["failed"]
@@ -109,6 +115,22 @@ def summarize_evidence(evidence):
     }
 
 
+def _compare_usage(old, new, both_passed):
+    """Sum each measurement over identical successful cases with readings on both sides."""
+    usage = {}
+    for field in USAGE_FIELDS:
+        if not any(field in old[key] or field in new[key] for key in old):
+            continue
+        matched = {key for key in both_passed if field in old[key] and field in new[key]}
+        totals = {"matched": len(matched), "excluded": sorted(old.keys() - matched)}
+        if matched:
+            before = sum(old[key][field] for key in matched)
+            after = sum(new[key][field] for key in matched)
+            totals.update(baseline=before, candidate=after, delta=after - before)
+        usage[field] = totals
+    return usage
+
+
 def compare_evidence(baseline, candidate):
     left, right = summarize_evidence(baseline), summarize_evidence(candidate)
     if not isinstance(baseline, dict) or not isinstance(candidate, dict):
@@ -124,12 +146,15 @@ def compare_evidence(baseline, candidate):
         findings.append("Unexecuted cases cannot establish improvement")
     if findings:
         return {"ok": False, "status": "not-comparable", "findings": findings, "baseline": left, "candidate": right}
-    old = {case["id"]: case_status(case) for case in baseline["cases"]}
-    new = {case["id"]: case_status(case) for case in candidate["cases"]}
-    fixed = sorted(key for key in old if old[key] == "failed" and new[key] == "passed")
-    regressed = sorted(key for key in old if old[key] == "passed" and new[key] == "failed")
+    old = {case["id"]: case for case in baseline["cases"]}
+    new = {case["id"]: case for case in candidate["cases"]}
+    old_passed = {key for key, case in old.items() if case_status(case) == "passed"}
+    new_passed = {key for key, case in new.items() if case_status(case) == "passed"}
+    usage = _compare_usage(old, new, old_passed & new_passed)
     return {
-        "ok": True, "status": "compared", "fixed": fixed, "regressed": regressed,
+        "ok": True, "status": "compared",
+        "fixed": sorted(new_passed - old_passed), "regressed": sorted(old_passed - new_passed),
+        **({"usage": usage} if usage else {}),
         "baseline_source_sha256": baseline["source_sha256"], "candidate_source_sha256": candidate["source_sha256"],
         "baseline": left, "candidate": right,
         "evidence_status": "supplied-observations;historical-source-and-judgments-not-independently-verified",

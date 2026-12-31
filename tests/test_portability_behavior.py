@@ -569,16 +569,62 @@ class PortabilityBehaviorTests(unittest.TestCase):
         self.assertFalse(compare_evidence(baseline, candidate)["ok"])
         self.assertFalse(compare_evidence(baseline, evidence("b" * 64, ("passed", "not-run")))["ok"])
 
+    def test_usage_matches_case_ids_and_never_treats_missing_measurements_as_zero(self):
+        baseline, candidate = evidence("a" * 64), evidence("b" * 64)
+        self.assertNotIn("usage", compare_evidence(baseline, candidate))
+        baseline["cases"][0].update(input_tokens=2000, output_tokens=75, duration_ms=100)
+        baseline["cases"][1].update(input_tokens=500, tool_call_count=1)
+        candidate["cases"][0].update(input_tokens=1000, output_tokens=90)
+        candidate["cases"][1].update(input_tokens=600, tool_call_count=0)
+        candidate["cases"].reverse()
+        result = compare_evidence(baseline, candidate)
+        self.assertEqual((result["fixed"], result["regressed"]), ([], []))
+        usage = result["usage"]
+        self.assertEqual(usage["input_tokens"], {
+            "matched": 2, "excluded": [], "baseline": 2500, "candidate": 1600, "delta": -900,
+        })
+        self.assertEqual(usage["output_tokens"]["delta"], 15)
+        self.assertEqual(usage["output_tokens"]["excluded"], ["missing"])
+        self.assertEqual(usage["tool_call_count"]["delta"], -1)
+        self.assertEqual(usage["duration_ms"], {"matched": 0, "excluded": ["missing", "normal"]})
+
+    def test_usage_does_not_count_early_failures_as_savings(self):
+        baseline = evidence("a" * 64, ("failed", "passed"))
+        candidate = evidence("b" * 64, ("passed", "failed"))
+        for record in (baseline, candidate):
+            for case in record["cases"]:
+                case["input_tokens"] = 10 if case["status"] == "failed" else 100
+        result = compare_evidence(baseline, candidate)
+        self.assertEqual(result["fixed"], ["normal"])
+        self.assertEqual(result["regressed"], ["missing"])
+        self.assertNotIn("delta", result["usage"]["input_tokens"])
+
+    def test_usage_rejects_invalid_values_and_unexecuted_measurements(self):
+        for value in (-1, True, 1.5, "3", None):
+            with self.subTest(value=value):
+                record = evidence("a" * 64)
+                record["cases"][0]["input_tokens"] = value
+                self.assertFalse(summarize_evidence(record)["ok"])
+                self.assertFalse(compare_evidence(record, evidence("b" * 64))["ok"])
+        record = evidence("b" * 64, ("passed", "not-run"))
+        record["cases"][1]["duration_ms"] = 0
+        self.assertFalse(summarize_evidence(record)["ok"])
+
     def test_cli_comparison_is_read_only_and_does_not_schedule(self):
         with tempfile.TemporaryDirectory() as temp:
             baseline = Path(temp) / "baseline.json"
             candidate = Path(temp) / "candidate.json"
-            save(baseline, evidence("a" * 64, ("failed", "passed")))
-            save(candidate, evidence("b" * 64))
+            before, after = evidence("a" * 64, ("failed", "passed")), evidence("b" * 64)
+            before["cases"][1]["duration_ms"] = 450
+            after["cases"][1]["duration_ms"] = 320
+            save(baseline, before)
+            save(candidate, after)
             command = [sys.executable, "-B", str(ROOT / "scripts/ye.py"), "behavior-compare", "--baseline-file", str(baseline), "--candidate-file", str(candidate)]
             result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8")
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(json.loads(result.stdout)["fixed"], ["normal"])
+            comparison = json.loads(result.stdout)
+            self.assertEqual(comparison["fixed"], ["normal"])
+            self.assertEqual(comparison["usage"]["duration_ms"]["delta"], -130)
             self.assertEqual(sorted(item.name for item in Path(temp).iterdir()), ["baseline.json", "candidate.json"])
 
     def test_malformed_records_return_findings(self):
